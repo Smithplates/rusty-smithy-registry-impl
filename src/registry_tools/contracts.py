@@ -3,26 +3,32 @@
 import argparse
 import json
 import re
+from collections.abc import Iterator
 from datetime import datetime
 from functools import cache
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
+from typing import Literal, Never, cast, overload
 from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry, Resource
+from referencing.jsonschema import ObjectSchema, SchemaRegistry
 
 from . import ROOT
+from .models import Aliases, Asset, Coordinate, Manifest, Package, Release, Request, Search, Upload
+
+Document = Manifest | Package | Request | Aliases | Search
 
 DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.ASCII | re.IGNORECASE)
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 
 
 @cache
-def validators():
-    schemas = {}
-    registry = Registry()
+def validators() -> dict[str, Draft202012Validator]:
+    schemas: dict[str, ObjectSchema] = {}
+    registry: SchemaRegistry = Registry()
     for path in (ROOT / "schemas/v1").glob("*.schema.json"):
         schema = json.loads(path.read_bytes())
         Draft202012Validator.check_schema(schema)
@@ -37,8 +43,8 @@ def validators():
     }
 
 
-def unique_object(pairs):
-    result = {}
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError(f"duplicate JSON key: {key!r}")
@@ -46,11 +52,11 @@ def unique_object(pairs):
     return result
 
 
-def invalid_number(token):
+def invalid_number(token: str | float) -> Never:
     raise ValueError(f"expected an integer, got {token!r}")
 
 
-def check_strings(value):
+def check_strings(value: object) -> None:
     if isinstance(value, str):
         value.encode("utf-8")  # Reject unpaired surrogate escapes.
         if not value.isprintable():
@@ -66,7 +72,7 @@ def check_strings(value):
         invalid_number(value)
 
 
-def repository_key(repository):
+def repository_key(repository: str) -> str:
     repository = repository.lower()
     owner, name = repository.split("/")
     if (
@@ -81,17 +87,17 @@ def repository_key(repository):
     return repository
 
 
-def validate_repository(repository):
+def validate_repository(repository: str) -> str:
     """Validate a publisher repository before a release tag exists."""
     check_strings(repository)
     request = validators()["request"]
-    schema = request.schema["properties"]["repository"]
+    schema = cast(ObjectSchema, request.schema)["properties"]["repository"]
     if not request.evolve(schema=schema).is_valid(repository):
         raise ValueError("invalid repository")
     return repository_key(repository)
 
 
-def is_version_range(tag):
+def is_version_range(tag: str) -> bool:
     # Skip package prefixes. Wildcard text in prerelease or build metadata is literal.
     release, plus, metadata = tag.lower().partition("+")
     parts = release.split("-")
@@ -112,7 +118,7 @@ def is_version_range(tag):
     return False
 
 
-def coordinate(record):
+def coordinate(record: Coordinate) -> tuple[str, str]:
     repository = repository_key(record["repository"])
     tag = record["tag"]
     if (
@@ -125,7 +131,7 @@ def coordinate(record):
     return repository, tag
 
 
-def valid_host(host):
+def valid_host(host: str | None) -> bool:
     if not host or "%" in host:
         return False
     if ":" in host:
@@ -138,12 +144,12 @@ def valid_host(host):
     return len(name) <= 253 and all(DNS_LABEL.fullmatch(part) for part in name.split("."))
 
 
-def check_plugin_name(name):
+def check_plugin_name(name: str) -> None:
     if name.endswith(".") or DEVICE.fullmatch(name.split(".")[0]):
         raise ValueError(f"invalid plugin directory: {name}")
 
 
-def advertised_assets(manifest, repository=None):
+def advertised_assets(manifest: Manifest, repository: str | None = None) -> dict[str, str]:
     """Index declarations, allowing two commands to use the same executable."""
     if "documentation" in manifest:
         url = urlsplit(manifest["documentation"])
@@ -156,7 +162,7 @@ def advertised_assets(manifest, repository=None):
         ):
             raise ValueError("expected an HTTPS documentation URL with a valid host and port")
 
-    dependencies = set()
+    dependencies: set[str] = set()
     for dependency in manifest.get("dependencies", []):
         repo, _ = coordinate(dependency)
         if repository is not None and repo == repository.lower():
@@ -165,11 +171,11 @@ def advertised_assets(manifest, repository=None):
             raise ValueError(f"multiple dependencies on {repo}")
         dependencies.add(repo)
 
-    assets = {}
-    models = set()
-    names = set()
+    assets: dict[str, str] = {}
+    models: set[str] = set()
+    names: set[str] = set()
 
-    def declare(record):
+    def declare(record: Asset) -> None:
         name = record["asset"]
         if (
             name.lower() == "rusty-smithy.json"
@@ -186,8 +192,8 @@ def advertised_assets(manifest, repository=None):
     for plugin in manifest.get("plugins", []):
         name = plugin["name"]
         check_plugin_name(name)
-        for field in ("before", "after"):
-            for plugin_id in plugin.get(field, []):
+        for order in (plugin.get("before", []), plugin.get("after", [])):
+            for plugin_id in order:
                 for component in plugin_id.split("::"):
                     check_plugin_name(component)
         if name in names:
@@ -200,15 +206,19 @@ def advertised_assets(manifest, repository=None):
     return assets
 
 
-def uploads(release):
+def uploads(release: Release) -> Iterator[Upload]:
     yield from release["assets"]
-    if "assetId" in release["metadata"]:
-        yield release["metadata"]
+    metadata = release["metadata"]
+    if "assetId" in metadata:
+        yield cast(Upload, metadata)
 
 
-def check_package(package):
+def check_package(package: Package) -> None:
     repo = package["repository"]
-    tags, versions, releases, asset_ids = set(), set(), set(), set()
+    tags: set[str] = set()
+    versions: set[str] = set()
+    releases: set[int] = set()
+    asset_ids: set[int] = set()
     for release in package["releases"]:
         _, tag = coordinate({"repository": repo, "tag": release["tag"]})
         manifest = release["manifest"]
@@ -232,9 +242,11 @@ def check_package(package):
                 raise ValueError("asset URL disagrees with repository or asset ID")
 
 
-def check_search(index):
-    repositories, ids = {}, {}
-    tags, versions = set(), set()
+def check_search(index: Search) -> None:
+    repositories: dict[int, str] = {}
+    ids: dict[str, int] = {}
+    tags: set[tuple[str, str]] = set()
+    versions: set[tuple[str, str]] = set()
     for entry in index["releases"]:
         datetime.fromisoformat(entry["publishedAt"])
         for plugin in entry["plugins"]:
@@ -253,18 +265,38 @@ def check_search(index):
         versions.add((repo, version))
 
 
-def parse(kind, raw):
-    data = json.loads(
+@overload
+def parse(kind: Literal["release"], raw: bytes) -> Manifest: ...
+
+
+@overload
+def parse(kind: Literal["package"], raw: bytes) -> Package: ...
+
+
+@overload
+def parse(kind: Literal["request"], raw: bytes) -> Request: ...
+
+
+@overload
+def parse(kind: Literal["aliases"], raw: bytes) -> Aliases: ...
+
+
+@overload
+def parse(kind: Literal["search"], raw: bytes) -> Search: ...
+
+
+def parse(kind: str, raw: bytes) -> Document:
+    data: object = json.loads(
         raw.decode("utf-8"),
         object_pairs_hook=unique_object,
         parse_float=invalid_number,
         parse_constant=invalid_number,
     )
     validate(kind, data)
-    return data
+    return cast(Document, data)
 
 
-def validate(kind, data):
+def validate(kind: str, data: object) -> None:
     """Apply the same contract to a decoded or edited JSON document."""
     check_strings(data)
     try:
@@ -273,20 +305,20 @@ def validate(kind, data):
         raise ValueError(f"{error.json_path}: {error.message}") from error
 
     if kind == "request":
-        coordinate(data)
+        coordinate(cast(Request, data))
     elif kind == "release":
-        advertised_assets(data)
+        advertised_assets(cast(Manifest, data))
     elif kind == "package":
-        check_package(data)
+        check_package(cast(Package, data))
     elif kind == "search":
-        check_search(data)
+        check_search(cast(Search, data))
     elif kind == "aliases":
-        for name in data["aliases"]:
+        for name in cast(Aliases, data)["aliases"]:
             if name != repository_key(name):
                 raise ValueError(f"expected lowercase alias: {name}")
 
 
-def verify_metadata(release, *, uploaded, tagged):
+def verify_metadata(release: Release, *, uploaded: bytes | None, tagged: bytes | None) -> None:
     """Check the reviewed manifest against the selected original bytes."""
     proof = release["metadata"]
     if (uploaded is not None) != ("assetId" in proof):

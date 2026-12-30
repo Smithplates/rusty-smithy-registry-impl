@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "name": "Example tools",
+  "authors": ["A. Publisher"],
+  "description": "Render Python reports and check service conventions.",
+  "version": "1.2.3",
+  "license": "MIT",
+  "documentation": "https://example.org/tools",
+  "keywords": ["reports"],
+  "languages": ["python"],
+  "minimumCliVersion": "0.1.0",
+  "models": [
+    {
+      "asset": "traits.smithy",
+      "sha256": "9d1553dc7ba9f7883f453bc132af07f80712f621f0a89dcb0a906a1fc221a451"
+    }
+  ],
+  "plugins": [
+    {
+      "name": "report",
+      "protocol": "smithy-run-v1",
+      "args": ["--settings", "{settings}", "--output", "{output}"],
+      "targets": {
+        "x86_64-unknown-linux-gnu": {
+          "asset": "report-linux",
+          "sha256": "e37c297c866ccb2e52038343720b9b5b53f8cb9c26bd2fab632140ab397f9237"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "asset": "report-arm",
+          "sha256": "5fdb045f5841ae23da40ef19a55ee4197891e33dc36bc9b3def094649ec56c0f"
+        }
+      }
+    },
+    {
+      "name": "check-service",
+      "protocol": "smithy-run-v1",
+      "args": ["check"],
+      "targets": {
+        "x86_64-unknown-linux-gnu": {
+          "asset": "report-linux",
+          "sha256": "e37c297c866ccb2e52038343720b9b5b53f8cb9c26bd2fab632140ab397f9237"
+        }
+      }
+    }
+  ]
+}

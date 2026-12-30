@@ -3,16 +3,18 @@
 import argparse
 import os
 import shutil
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from graphlib import TopologicalSorter
 from io import BytesIO
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from typing import BinaryIO
 
 from . import contracts, indexes, publisher, registration, validation
 from . import release_verifier as verifier
+from .models import Proof, Request
 
 TAG = "v0.1.0"
 OUTPUTS = ("requests", "registry", "plugin_db")
@@ -21,42 +23,56 @@ OUTPUTS = ("requests", "registry", "plugin_db")
 class LocalReleases:
     """Answer verifier GETs from synthetic identities and the original upload files."""
 
-    def __init__(self):
-        self.routes = {}
+    def __init__(self) -> None:
+        self.routes: dict[str, object] = {}
         self.ids = count(1)
 
-    def add(self, repository, directory, proofs):
+    def add(self, repository: str, directory: Path, proofs: dict[str, Proof]) -> None:
         root = f"{verifier.API}/repos/{repository}"
         repo_id, release_id = next(self.ids), next(self.ids)
         repo = {"id": repo_id, "full_name": repository, "private": False}
         self.routes[root.lower()] = self.routes[root] = repo
         self.routes[f"{root}/git/ref/tags/{TAG}"] = {
-            "ref": f"refs/tags/{TAG}", "object": {"type": "commit", "sha": f"{repo_id:040x}"},
+            "ref": f"refs/tags/{TAG}",
+            "object": {"type": "commit", "sha": f"{repo_id:040x}"},
         }
         assets = []
         for name, proof in sorted(proofs.items()):
             asset_id = next(self.ids)
             url = f"{root}/releases/assets/{asset_id}"
             self.routes[url] = directory / name
-            assets.append({
-                "id": asset_id, "name": name, "url": url, "state": "uploaded",
-                "size": proof["size"], "digest": "sha256:" + proof["sha256"],
-            })
+            assets.append(
+                {
+                    "id": asset_id,
+                    "name": name,
+                    "url": url,
+                    "state": "uploaded",
+                    "size": proof["size"],
+                    "digest": "sha256:" + proof["sha256"],
+                }
+            )
         release = f"{root}/releases/{release_id}"
         self.routes[f"{root}/releases/tags/{TAG}"] = {
-            "id": release_id, "url": release, "tag_name": TAG, "draft": False,
-            "published_at": "2000-01-01T00:00:00Z", "assets": assets,
+            "id": release_id,
+            "url": release,
+            "tag_name": TAG,
+            "draft": False,
+            "published_at": "2000-01-01T00:00:00Z",
+            "assets": assets,
         }
         # The verifier requests a final empty page after a full last page.
         for start in range(0, len(assets) + 1, 100):
             page = start // 100 + 1
-            self.routes[f"{release}/assets?per_page=100&page={page}"] = assets[start:start + 100]
+            self.routes[f"{release}/assets?per_page=100&page={page}"] = assets[start : start + 100]
 
     @contextmanager
-    def __call__(self, url, *, headers, timeout):
+    def __call__(
+        self, url: str, *, headers: Mapping[str, str], timeout: float
+    ) -> Iterator[verifier.Response]:
         route = self.routes.get(url)
         if route is None:
             raise ValueError("unexpected request outside the staged releases")
+        stream: BinaryIO
         if isinstance(route, Path):
             if route.is_symlink() or not route.is_file():
                 raise ValueError("expected a regular staged upload")
@@ -64,17 +80,28 @@ class LocalReleases:
         else:
             stream = BytesIO(indexes.encode(route))
         with stream:
-            yield SimpleNamespace(status=200, headers={}, read=stream.read)
+            yield LocalResponse(stream)
 
 
-def plan(root):
+class LocalResponse:
+    status = 200
+
+    def __init__(self, stream: BinaryIO) -> None:
+        self.headers: dict[str, str] = {}
+        self.stream = stream
+
+    def read(self, n: int = -1) -> bytes:
+        return self.stream.read(n)
+
+
+def plan(root: Path) -> Iterator[tuple[Path, Request, Proof]]:
     releases = root / "releases"
     owner = releases / "Smithplates"
     for folder in (releases, owner):
         if folder.is_symlink() or not folder.is_dir():
             raise ValueError(f"expected a staging directory: {folder}")
     staged = {}
-    graph = TopologicalSorter()
+    graph: TopologicalSorter[tuple[str, str]] = TopologicalSorter()
     for directory in sorted(owner.iterdir(), key=lambda d: d.name.lower()):
         repository = f"{owner.name}/{directory.name}"
         try:
@@ -97,7 +124,7 @@ def plan(root):
         yield staged[coordinate]
 
 
-def build(root, work):
+def build(root: Path, work: Path) -> Path:
     before = work / "empty"
     (before / "registry").mkdir(parents=True)
     indexes.update(before, check=False)
@@ -116,7 +143,10 @@ def build(root, work):
                 raise ValueError("manifest changed during rehearsal")
             releases.add(repository, directory, proofs)
             registration.prepare(
-                before, after, contracts.parse("request", path.read_bytes()), transport=releases,
+                before,
+                after,
+                contracts.parse("request", path.read_bytes()),
+                transport=releases,
             )
         except ValueError as error:
             raise ValueError(f"{repository}: {error}") from error
@@ -126,11 +156,11 @@ def build(root, work):
     return before
 
 
-def contents(directory):
+def contents(directory: Path) -> dict[str, bytes]:
     return {p.relative_to(directory).as_posix(): p.read_bytes() for p in indexes.files(directory)}
 
 
-def rehearse(root):
+def rehearse(root: Path) -> None:
     if root.is_symlink() or not root.is_dir() or root.resolve().is_relative_to(publisher.ROOT):
         raise ValueError("use a disposable directory outside the registry checkout")
     for entry in root.iterdir():

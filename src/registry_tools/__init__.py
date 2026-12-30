@@ -1,4 +1,4 @@
-"""Registry validation, registration and publication tools."""
+"""Registry validation and registration tools."""
 
 from pathlib import Path
 

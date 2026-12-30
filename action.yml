@@ -1,0 +1,17 @@
+name: Prepare the rusty-smithy registry image
+description: Resolve the tested image for the pinned implementation revision.
+outputs:
+  image:
+    description: Immutable Docker image reference on this runner.
+    value: ${{ steps.image.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      env:
+        SOURCE_SHA: ${{ github.action_ref }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        cd -- "$GITHUB_ACTION_PATH"
+        bash scripts/image.sh

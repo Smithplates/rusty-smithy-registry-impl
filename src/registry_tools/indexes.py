@@ -4,14 +4,16 @@ import argparse
 import json
 import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import mkdtemp
 
 from .contracts import parse
 from .history import check_snapshot_ids
+from .models import Package, Packages, Release, Search, SearchRow
 
 
-def files(root):
+def files(root: Path) -> Iterator[Path]:
     """Inspect the entire tree before reading or replacing any files."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f"expected a directory: {root}")
@@ -28,8 +30,8 @@ def files(root):
             raise ValueError(f"unexpected file type: {path}")
 
 
-def load_packages(root):
-    packages = {}
+def load_packages(root: Path) -> Packages:
+    packages: Packages = {}
     for path in files(root):
         relative = path.relative_to(root).as_posix()
         if relative == ".gitkeep" and not path.stat().st_size:
@@ -48,13 +50,13 @@ def load_packages(root):
     return packages
 
 
-def encode(value):
+def encode(value: object) -> bytes:
     return (json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode()
 
 
-def search_row(package, release):
+def search_row(package: Package, release: Release) -> SearchRow:
     manifest = release["manifest"]
-    row = {
+    row: SearchRow = {
         "repository": package["repository"],
         "repositoryId": package["repositoryId"],
         "tag": release["tag"],
@@ -65,40 +67,44 @@ def search_row(package, release):
         "plugins": {
             plugin["name"]: sorted(plugin["targets"]) for plugin in manifest.get("plugins", [])
         },
+        "name": manifest["name"],
+        "description": manifest["description"],
+        "version": manifest["version"],
+        "authors": manifest["authors"],
     }
-    for key in ("name", "description", "version", "authors", "minimumCliVersion"):
-        if key in manifest:
-            row[key] = manifest[key]
+    if "minimumCliVersion" in manifest:
+        row["minimumCliVersion"] = manifest["minimumCliVersion"]
     return row
 
 
-def generate(packages):
+def generate(packages: Packages) -> dict[str, bytes]:
     keys = sorted(packages)
     result = {"plugin_list_index.txt": "".join(f"{key}\n" for key in keys).encode()}
-    rows = []
+    index: Search = {"schemaVersion": 1, "releases": []}
     for key in keys:
         package = packages[key]
         ordered = sorted(
             package["releases"], key=lambda r: (r["publishedAt"], r["tag"]), reverse=True
         )
-        releases = []
+        releases: list[Release] = []
         for release in ordered:
-            rows.append(search_row(package, release))
+            index["releases"].append(search_row(package, release))
             assets = sorted(release["assets"], key=lambda a: a["asset"])
             releases.append({**release, "assets": assets})
-        result[f"packages/{key}.json"] = encode({**package, "releases": releases})
-    search = encode({"schemaVersion": 1, "releases": rows})
+        snapshot: Package = {**package, "releases": releases}
+        result[f"packages/{key}.json"] = encode(snapshot)
+    search = encode(index)
     parse("search", search)
     result["search-index.json"] = search
     return result
 
 
-def update(root, *, check):
+def update(root: Path, *, check: bool) -> Packages:
     """Check or rebuild the consumer tree and return its source packages."""
     packages = load_packages(root / "registry")
     expected = generate(packages)
     target = root / "plugin_db"
-    current = {}
+    current: dict[str, bytes] = {}
     if target.exists() or target.is_symlink():
         current = {path.relative_to(target).as_posix(): path.read_bytes() for path in files(target)}
     if expected == current:

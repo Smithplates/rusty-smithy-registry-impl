@@ -3,13 +3,16 @@
 import json
 import re
 import time
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from hashlib import sha1, sha256
 from http.client import HTTPException, HTTPSConnection, IncompleteRead
+from typing import NotRequired, Protocol, TypedDict, cast, overload
 from urllib.parse import quote, urlsplit
 
 from . import contracts
+from .models import Manifest, Package, Packages, Proof, Release, Request, Tagged, Upload
 
 API = "https://api.github.com"
 CDNS = {
@@ -28,8 +31,30 @@ TIMEOUT = 15
 OCTETS = "application/octet-stream"
 
 
+class _Reader(Protocol):
+    def read(self, size: int, /) -> bytes: ...
+
+
+class _Headers(Protocol):
+    def items(self) -> Iterable[tuple[str, object]]: ...
+
+
+class Response(_Reader, Protocol):
+    @property
+    def status(self) -> int: ...
+
+    @property
+    def headers(self) -> _Headers: ...
+
+
+class Transport(Protocol):
+    def __call__(
+        self, url: str, /, *, headers: dict[str, str], timeout: int
+    ) -> AbstractContextManager[Response]: ...
+
+
 @contextmanager
-def https_get(url, *, headers, timeout):
+def https_get(url: str, *, headers: Mapping[str, str], timeout: float) -> Iterator[Response]:
     """Make one GET. Redirects are handled explicitly by the caller."""
     parts = urlsplit(url)
     connection = HTTPSConnection(parts.netloc, timeout=timeout)
@@ -43,9 +68,12 @@ def https_get(url, *, headers, timeout):
         connection.close()
 
 
-def _response_headers(headers):
+_Fields = dict[str, list[str]]
+
+
+def _response_headers(headers: _Headers) -> _Fields:
     # HTTPMessage.items() retains repeated fields, including separate Link lines.
-    fields = {}
+    fields: _Fields = {}
     for name, value in headers.items():
         if not isinstance(value, str):
             raise TypeError("expected a string response header value")
@@ -53,14 +81,22 @@ def _response_headers(headers):
     return fields
 
 
-def _single_header(headers, name, default=None):
+@overload
+def _single_header(headers: _Fields, name: str, default: None = None) -> str | None: ...
+
+
+@overload
+def _single_header(headers: _Fields, name: str, default: str) -> str: ...
+
+
+def _single_header(headers: _Fields, name: str, default: str | None = None) -> str | None:
     values = headers.get(name.lower(), ())
     if len(values) > 1:
         raise ValueError(f"duplicate {name}")
     return values[0] if values else default
 
 
-def _content_length(headers):
+def _content_length(headers: _Fields) -> int | None:
     length = _single_header(headers, "Content-Length")
     transfer = _single_header(headers, "Transfer-Encoding")
     if transfer is not None:
@@ -77,7 +113,14 @@ def _content_length(headers):
     return int(length)
 
 
-def measure(stream, limit, *, length=None, expected=None, keep=False):
+def measure(
+    stream: _Reader,
+    limit: int,
+    *,
+    length: int | None = None,
+    expected: int | None = None,
+    keep: bool = False,
+) -> tuple[Proof, bytes]:
     """Bound and hash payload bytes from an HTTP response or a staged file."""
     if length is not None:
         if length > limit:
@@ -96,20 +139,28 @@ def measure(stream, limit, *, length=None, expected=None, keep=False):
         if keep:
             data.extend(chunk)
     # Bounded HTTPResponse.read(n) can return EOF without raising IncompleteRead.
-    if length is not None and size < expected:
-        raise IncompleteRead(b"", expected - size)
+    if length is not None and size < length:
+        raise IncompleteRead(b"", length - size)
     if not size or (expected is not None and size != expected):
         raise ValueError("empty or truncated download")
     return {"size": size, "sha256": digest.hexdigest()}, bytes(data)
 
 
 class _GitHub:
-    def __init__(self, repository, token, transport):
+    def __init__(self, repository: str, token: str | None, transport: Transport) -> None:
         self.root = f"{API}/repos/{repository}"
         self.token = token
         self.transport = transport
 
-    def get(self, path, *, accept, limit, expected=None, keep=True):
+    def get(
+        self,
+        path: str,
+        *,
+        accept: str,
+        limit: int,
+        expected: int | None = None,
+        keep: bool = True,
+    ) -> tuple[Proof, bytes, _Fields]:
         if expected is not None and not 0 < expected <= limit:
             raise ValueError(f"{path}: invalid size or download limit exceeded")
         for attempt in range(3):
@@ -155,34 +206,68 @@ class _GitHub:
                 time.sleep(2**attempt)
         raise ValueError(f"{path or 'repository'}: {failure} after three attempts")
 
-    def json_with_headers(self, path):
+    def json_with_headers(self, path: str) -> tuple[object, _Fields]:
         _, raw, headers = self.get(path, accept="application/vnd.github+json", limit=MAX_JSON)
-        data = json.loads(
+        data: object = json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=contracts.unique_object,
             parse_constant=contracts.invalid_number,
         )
         return data, headers
 
-    def json(self, path):
+    def json(self, path: str) -> object:
         data, _ = self.json_with_headers(path)
         return data
 
 
-def _positive(value):
+def _positive(value: object) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError("expected a positive GitHub ID or size")
     return value
 
 
-def _sha(value):
+def _sha(value: str) -> str:
     if not re.fullmatch("[0-9a-f]{40}", value):
         raise ValueError("invalid Git object SHA")
     return value
 
 
-def _resolve_tag(client, tag):
-    ref = client.json("/git/ref/tags/" + quote(tag, safe=""))
+# GitHub response shapes describe the fields read at each endpoint. The checks
+# below and verify_release's exception handling still apply to untrusted JSON.
+class _GitObject(TypedDict):
+    sha: str
+
+
+class _Target(_GitObject):
+    type: str
+
+
+class _Ref(TypedDict):
+    ref: str
+    object: _Target
+
+
+class _AnnotatedTag(_GitObject):
+    object: _Target
+
+
+class _Commit(_GitObject):
+    tree: _GitObject
+
+
+class _TreeEntry(_Target):
+    path: str
+    mode: str
+    size: NotRequired[int]
+
+
+class _Tree(_GitObject):
+    truncated: bool
+    tree: list[_TreeEntry]
+
+
+def _resolve_tag(client: _GitHub, tag: str) -> tuple[str, str]:
+    ref = cast(_Ref, client.json("/git/ref/tags/" + quote(tag, safe="")))
     if ref["ref"] != "refs/tags/" + tag:
         raise ValueError("unexpected Git tag")
     obj = ref["object"]
@@ -193,20 +278,20 @@ def _resolve_tag(client, tag):
             return tip, sha
         if obj["type"] != "tag":
             break
-        annotated = client.json("/git/tags/" + sha)
+        annotated = cast(_AnnotatedTag, client.json("/git/tags/" + sha))
         if annotated["sha"] != sha:
             raise ValueError("unexpected annotated tag SHA")
         obj = annotated["object"]
     raise ValueError("tag did not resolve to a commit")
 
 
-def _tagged_manifest(client, commit):
+def _tagged_manifest(client: _GitHub, commit: str) -> tuple[Tagged, bytes]:
     # The contents API can follow symlinks. Require a regular root blob instead.
-    revision = client.json("/git/commits/" + commit)
+    revision = cast(_Commit, client.json("/git/commits/" + commit))
     if revision["sha"] != commit:
         raise ValueError("unexpected commit SHA")
     tree_id = _sha(revision["tree"]["sha"])
-    tree = client.json("/git/trees/" + tree_id)
+    tree = cast(_Tree, client.json("/git/trees/" + tree_id))
     if tree["sha"] != tree_id or tree["truncated"] is not False:
         raise ValueError("incomplete or unexpected root tree")
     matches = [entry for entry in tree["tree"] if entry["path"] == MANIFEST]
@@ -236,7 +321,7 @@ class _Asset:
     size: int
     digest: str | None
 
-    def download(self, client, limit, *, keep=False):
+    def download(self, client: _GitHub, limit: int, *, keep: bool = False) -> tuple[Upload, bytes]:
         if self.state != "uploaded":
             raise ValueError(f"{self.name}: asset is not uploaded")
         path = f"/releases/assets/{self.id}"
@@ -250,14 +335,23 @@ _BACK_LINK = r'<[^<>]+>\s*;\s*rel\s*=\s*(?:"(?:prev|first)"|prev|first)'
 _FINAL_LINKS = re.compile(rf"\s*{_BACK_LINK}(?:\s*,\s*{_BACK_LINK})*\s*", re.ASCII | re.IGNORECASE)
 
 
-def _paged_assets(client, release_id):
+class _AssetRow(TypedDict):
+    name: str
+    id: int
+    url: str
+    state: str
+    size: int
+    digest: NotRequired[str | None]
+
+
+def _paged_assets(client: _GitHub, release_id: int) -> Iterator[_AssetRow]:
     # A full final page requires one more request to confirm the inventory ends.
     for page in range(1, MAX_UPLOADS // 100 + 2):
         path = f"/releases/{release_id}/assets?per_page=100&page={page}"
         rows, headers = client.json_with_headers(path)
         if not isinstance(rows, list) or len(rows) > 100:
             raise ValueError("invalid or excessive GitHub asset list")
-        yield from rows
+        yield from cast(list[_AssetRow], rows)
         if len(rows) < 100:
             for value in headers.get("link", ()):
                 if not _FINAL_LINKS.fullmatch(value):
@@ -265,9 +359,9 @@ def _paged_assets(client, release_id):
             return
 
 
-def _index_assets(client, rows):
-    assets = {}
-    ids = set()
+def _index_assets(client: _GitHub, rows: Iterable[_AssetRow]) -> dict[str, _Asset]:
+    assets: dict[str, _Asset] = {}
+    ids: set[int] = set()
     for row in rows:
         if len(assets) >= MAX_UPLOADS:
             raise ValueError("excessive GitHub asset list")
@@ -285,7 +379,7 @@ def _index_assets(client, rows):
     return assets
 
 
-def _inventory(client, release_id, embedded):
+def _inventory(client: _GitHub, release_id: int, embedded: list[_AssetRow]) -> dict[str, _Asset]:
     if not isinstance(embedded, list):
         raise TypeError("expected an embedded GitHub asset list")
     assets = _index_assets(client, _paged_assets(client, release_id))
@@ -316,6 +410,21 @@ class _Snapshot:
     assets: dict[str, _Asset]
 
 
+class _Repository(TypedDict):
+    full_name: str
+    id: int
+    private: bool
+
+
+class _GitHubRelease(TypedDict):
+    id: int
+    tag_name: str
+    draft: bool
+    published_at: str | None
+    url: str
+    assets: list[_AssetRow]
+
+
 @dataclass(frozen=True)
 class PublishedRelease:
     """Additional constraints for the opt-in publisher workflow."""
@@ -327,27 +436,31 @@ class PublishedRelease:
     published_at: str
     commit: str
 
-    def check(self, repo, release, commit):
+    def check(self, repo: Mapping[str, object], release: Mapping[str, object], commit: str) -> None:
         if (
             repo["full_name"] != self.repository
             or _positive(repo["id"]) != self.repository_id
-            or _positive(repo["owner"]["id"]) != self.owner_id
-            or repo["fork"] is not False or repo["private"] is not False
+            or _positive(cast(Mapping[str, object], repo["owner"])["id"]) != self.owner_id
+            or repo["fork"] is not False
+            or repo["private"] is not False
             or _positive(release["id"]) != self.release_id
-            or release["draft"] is not False or not self.published_at
+            or release["draft"] is not False
+            or not self.published_at
             or release["published_at"] != self.published_at
             or _sha(commit) != self.commit
         ):
             raise ValueError("unexpected publisher or published release")
 
 
-def _snapshot(client, repository, tag, publisher):
-    repo = client.json("")
+def _snapshot(
+    client: _GitHub, repository: str, tag: str, publisher: PublishedRelease | None
+) -> _Snapshot:
+    repo = cast(_Repository, client.json(""))
     canonical = repo["full_name"]
     if not canonical.isascii() or canonical.lower() != repository or repo["private"] is not False:
         raise ValueError("expected the requested public GitHub repository")
     client.root = f"{API}/repos/{canonical}"
-    release = client.json("/releases/tags/" + quote(tag, safe=""))
+    release = cast(_GitHubRelease, client.json("/releases/tags/" + quote(tag, safe="")))
     release_id = _positive(release["id"])
     if (
         release["tag_name"] != tag
@@ -365,14 +478,16 @@ def _snapshot(client, repository, tag, publisher):
     )
 
 
-def verify_move(package, *, token=None, transport=https_get):
+def verify_move(
+    package: Package, *, token: str | None = None, transport: Transport = https_get
+) -> None:
     """Confirm both GitHub lookups, even if every release has been withdrawn."""
     name = package["repository"]
     repo_id = package["repositoryId"]
     client = _GitHub(name, token, transport)
     for root in (client.root, f"{API}/repositories/{repo_id}"):
         client.root = root
-        repo = client.json("")
+        repo = cast(_Repository, client.json(""))
         if (
             not isinstance(repo, dict)
             or repo.get("full_name") != name
@@ -382,7 +497,9 @@ def verify_move(package, *, token=None, transport=https_get):
             raise ValueError("repository move disagrees with GitHub")
 
 
-def check_dependencies(manifest, packages, former_names=None):
+def check_dependencies(
+    manifest: Manifest, packages: Packages, former_names: Mapping[str, str] | None = None
+) -> None:
     """Require selectable prerequisites in a validated snapshot."""
     for dependency in manifest.get("dependencies", []):
         key, required = contracts.coordinate(dependency)
@@ -400,13 +517,21 @@ def check_dependencies(manifest, packages, former_names=None):
             raise ValueError(f"unavailable dependency: {key}:{required}")
 
 
-def _verify(client, repository, tag, packages, former_names, publisher):
+def _verify(
+    client: _GitHub,
+    repository: str,
+    tag: str,
+    packages: Packages,
+    former_names: Mapping[str, str] | None,
+    publisher: PublishedRelease | None,
+) -> Package:
     source = _snapshot(client, repository, tag, publisher)
     for key, package in packages.items():
         if (key == repository) != (package["repositoryId"] == source.repository_id):
             raise ValueError("repository identity conflicts with the catalog")
 
     override = source.assets.get(MANIFEST)
+    metadata: Tagged | Upload
     if override is None:
         metadata, raw = _tagged_manifest(client, source.commit)
     else:
@@ -417,7 +542,7 @@ def _verify(client, repository, tag, packages, former_names, publisher):
     expected = contracts.advertised_assets(manifest, repository)
     check_dependencies(manifest, packages, former_names)
 
-    records = []
+    records: list[Upload] = []
     remaining = MAX_TOTAL
     for name, digest in expected.items():
         asset = source.assets.get(name.lower())
@@ -431,7 +556,7 @@ def _verify(client, repository, tag, packages, former_names, publisher):
 
     if _snapshot(client, repository, tag, publisher) != source:
         raise ValueError("repository, tag or release changed during verification")
-    release = {
+    release: Release = {
         "tag": tag,
         "releaseId": source.release_id,
         "publishedAt": source.published,
@@ -440,7 +565,7 @@ def _verify(client, repository, tag, packages, former_names, publisher):
         "manifest": manifest,
         "assets": records,
     }
-    candidate = {
+    candidate: Package = {
         "schemaVersion": 1,
         "repository": source.repository,
         "repositoryId": source.repository_id,
@@ -451,8 +576,14 @@ def _verify(client, repository, tag, packages, former_names, publisher):
 
 
 def verify_release(
-    request, packages, *, token=None, transport=https_get, former_names=None, publisher=None
-):
+    request: Request,
+    packages: Packages,
+    *,
+    token: str | None = None,
+    transport: Transport = https_get,
+    former_names: Mapping[str, str] | None = None,
+    publisher: PublishedRelease | None = None,
+) -> Package:
     """Verify a v1 request against validated packages keyed by lowercase owner/repo.
 
     Only supply verified former names for rechecking already approved manifests.
@@ -463,8 +594,12 @@ def verify_release(
         contracts.validate("request", request)
         repository = request["repository"].lower()
         return _verify(
-            _GitHub(repository, token, transport), repository, request["tag"], packages,
-            former_names, publisher,
+            _GitHub(repository, token, transport),
+            repository,
+            request["tag"],
+            packages,
+            former_names,
+            publisher,
         )
     except (KeyError, TypeError, AttributeError, RecursionError) as error:
         raise ValueError("invalid or incomplete GitHub response or document") from error

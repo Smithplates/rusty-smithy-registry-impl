@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "repository": "example/tools",
+      "repositoryId": 100,
+      "tag": "tools-v1.2.3",
+      "version": "1.2.3",
+      "name": "Example tools",
+      "description": "Render Python reports and check service conventions.",
+      "authors": ["A. Publisher"],
+      "keywords": ["reports"],
+      "languages": ["python"],
+      "minimumCliVersion": "0.1.0",
+      "publishedAt": "2026-01-02T00:00:00Z",
+      "status": "active",
+      "plugins": {
+        "check-service": ["x86_64-unknown-linux-gnu"],
+        "report": ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+      }
+    }
+  ]
+}

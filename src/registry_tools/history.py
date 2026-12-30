@@ -1,13 +1,14 @@
 """Compare approved and proposed registry snapshots offline."""
 
 from .contracts import uploads, validate
+from .models import Aliases, Package, Packages, Release
 
 
-def check_snapshot_ids(packages):
+def check_snapshot_ids(packages: Packages) -> dict[int, str]:
     """Check IDs across validated packages and return repository names by ID."""
-    names = {}
-    releases = set()
-    assets = set()
+    names: dict[int, str] = {}
+    releases: set[int] = set()
+    assets: set[int] = set()
     for key, package in packages.items():
         repo_id = package["repositoryId"]
         if repo_id in names:
@@ -26,8 +27,10 @@ def check_snapshot_ids(packages):
     return names
 
 
-def check_snapshot(packages, history):
-    aliases = {}
+def check_snapshot(
+    packages: Packages, history: Aliases | None
+) -> tuple[dict[int, str], dict[str, int]]:
+    aliases: dict[str, int] = {}
     if history is not None:
         validate("aliases", history)
         aliases = history["aliases"]
@@ -44,13 +47,14 @@ def check_snapshot(packages, history):
     return names, aliases
 
 
-def immutable_evidence(release):
+def immutable_evidence(release: Release) -> dict[str, object]:
     # Package validation already binds each URL to the exact repository and asset ID.
-    evidence = release.copy()
+    evidence = dict(release)
     evidence.pop("status")
     evidence.pop("advisory", None)
-    evidence["metadata"] = release["metadata"].copy()
-    evidence["metadata"].pop("url", None)
+    metadata = dict(release["metadata"])
+    metadata.pop("url", None)
+    evidence["metadata"] = metadata
     evidence["assets"] = {
         asset["assetId"]: {k: v for k, v in asset.items() if k != "url"}
         for asset in release["assets"]
@@ -58,7 +62,7 @@ def immutable_evidence(release):
     return evidence
 
 
-def _check_releases(key, before, after):
+def _check_releases(key: str, before: Package, after: Package) -> None:
     proposed = {r["tag"]: r for r in after["releases"]}
     for old in before["releases"]:
         tag = old["tag"]
@@ -76,7 +80,13 @@ def _check_releases(key, before, after):
                 raise ValueError(f"status change requires a new advisory: {key}:{tag}")
 
 
-def check_history(before, after, *, before_aliases=None, after_aliases=None):
+def check_history(
+    before: Packages,
+    after: Packages,
+    *,
+    before_aliases: Aliases | None = None,
+    after_aliases: Aliases | None = None,
+) -> None:
     """Raise ValueError on unsafe changes. Supply both alias documents once moves begin."""
     previous, reserved = check_snapshot(before, before_aliases)
     current, proposed = check_snapshot(after, after_aliases)

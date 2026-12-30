@@ -1,37 +1,85 @@
 # rusty-smithy-registry-impl
 
-Python tools for the [rusty-smithy plugin registry](https://github.com/Jacoby6000/rusty-smithy-plugin-registry).
-The registry owns the catalog, schemas, examples, workflows and public actions.
-It pins this implementation by Git commit. To check a manifest or rehearse a
-registration, follow the [registry instructions](https://github.com/Jacoby6000/rusty-smithy-plugin-registry#readme).
+Validation and registration tools for the
+[rusty-smithy plugin registry](https://github.com/Smithplates/rusty-smithy-plugin-registry).
+The registry owns its schemas, reviewed package records, generated `plugin_db/`
+files and public actions. A merge to its `main` branch publishes one snapshot.
 
-## Test a change
+## Development
 
-Use Git, [uv](https://docs.astral.sh/uv/), Python 3.11 or newer and an
-executable temporary directory. From this repository:
+Install [uv](https://docs.astral.sh/uv/) and Git. From this checkout:
 
 ```sh
 uv sync --locked
+uv run --locked --offline ruff check
+uv run --locked --offline ruff format --check
+uv run --locked --offline mypy --strict
+uv run --locked --offline python -I -m unittest discover -s tests -t . -v
+```
+
+`uv` creates `.venv/` with the Python version in `.python-version`.
+The package supports Python 3.11 and later. Keep `uv.lock` in sync with
+`pyproject.toml`. Use an executable temporary directory for Git and shell tests.
+The suite uses [local fixtures](tests/data/catalog/), simulated GitHub responses
+and disposable Git repositories. It needs no credentials or network after setup.
+
+## Check a catalog
+
+From a trusted registry checkout, use the installed package to read the
+schemas in `schemas/v1/`. For example, starting here:
+
+```sh
 PY="$PWD/.venv/bin/python"
-git clone https://github.com/Jacoby6000/rusty-smithy-plugin-registry.git ../catalog
+git clone https://github.com/Smithplates/rusty-smithy-plugin-registry.git ../catalog
 cd ../catalog
-git checkout --detach 27bd990c8119e6982939d94f18ffb4eab8898b54
-"$PY" -I -m unittest discover -s registry_tools.tests -v
+"$PY" -I -m registry_tools.contracts release examples/rusty-smithy.json
 "$PY" -I -m registry_tools.indexes --check
 ```
 
-The package includes its [tests](src/registry_tools/tests/) so a registry
-checkout runs the same tests as the implementation it installs. The suite
-uses simulated GitHub responses and temporary Git repositories. It needs
-no network access or credentials after setup.
+The [Dockerfile](Dockerfile) installs the locked package without development
+dependencies. Its entry point runs `python -I -B -m` in `/catalog`. From the
+implementation checkout, with the registry at `../catalog`:
 
-Run the tools from a trusted registry checkout. They read `schemas/v1/`
-from that directory, including when validating other snapshots. For a
-proposed registration, read the candidate's catalog files as data. Keep
-the implementation pin, lockfile and schemas from the approved base.
+```sh
+docker build -t registry-tools:local .
+docker run --rm --network none -v "$PWD/../catalog:/catalog:ro" registry-tools:local
+docker run --rm --network none -v "$PWD/../catalog:/catalog:ro" registry-tools:local \
+  unittest discover -s /opt/registry/integration -v
+```
 
-## Origins
+The first command in the container checks the indexes. The second checks the
+public action and workflow contracts. For a proposed registration, always use
+the approved base's action pins and schemas. Validation reads candidate Git
+blobs without checking out the candidate.
 
-The implementation and tests moved from
-[registry commit `27bd990`](https://github.com/Jacoby6000/rusty-smithy-plugin-registry/tree/27bd990c8119e6982939d94f18ffb4eab8898b54).
-Earlier changes remain in that repository's history.
+## Versions and releases
+
+The CLI modules, action output `image` and container entry point follow
+[SemVer](https://semver.org/spec/v2.0.0.html). Use normal `MAJOR.MINOR.PATCH`
+versions. Increment the patch for compatible fixes, minor for additions and
+major for breaking changes. During `0.x` development, use a new minor for
+breaking changes. The package version is independent of the schema version.
+
+1. Update `project.version` and run `uv lock`. Merge the reviewed change after
+   checks pass. Restrict creation of `v*` tags to release maintainers and
+   prohibit moving or deleting them.
+2. For an approved release, push `v` followed by the exact version, for
+   example `v0.1.0`, at the approved `main` commit. The
+   [workflow](.github/workflows/contracts.yml) validates the tag and ancestry,
+   runs the checks, builds and tests the container, then publishes that same
+   image as `ghcr.io/smithplates/rusty-smithy-registry-impl:0.1.0`. It records
+   the digest and attaches a GitHub provenance attestation. Never reuse a version.
+3. On first publication, make the GHCR package publicly readable and verify
+   anonymous pulls. Pin [the setup action](action.yml) to the full release
+   commit in the registry. Update the local uv dependency and lock in the same
+   review. To roll back, restore the preceding reviewed pins.
+
+The setup action requires a GitHub-hosted Linux runner with Bash, Git,
+Python 3.11+, Docker and the GitHub CLI. Before a version is tagged, it builds
+the pinned action checkout locally. Once the tag exists, the action pulls
+that version, verifies provenance against the workflow, tag and pinned commit,
+then returns the immutable image digest. Failed pulls and verification stop
+the job. A new version requires an explicit pin update.
+
+Earlier implementation history is in
+[registry commit `27bd990`](https://github.com/Smithplates/rusty-smithy-plugin-registry/tree/27bd990c8119e6982939d94f18ffb4eab8898b54).

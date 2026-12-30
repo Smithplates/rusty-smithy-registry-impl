@@ -4,7 +4,8 @@ from pathlib import Path
 
 from . import contracts, indexes
 from .history import check_history, check_snapshot, immutable_evidence
-from .release_verifier import check_dependencies, https_get, verify_move, verify_release
+from .models import Aliases, Package, Packages, Release, Request
+from .release_verifier import Transport, check_dependencies, https_get, verify_move, verify_release
 
 
 def is_catalog_root(name: str) -> bool:
@@ -16,7 +17,7 @@ def is_catalog_root(name: str) -> bool:
     return True
 
 
-def load_snapshot(root):
+def load_snapshot(root: Path) -> tuple[Packages, Aliases | None]:
     if root.is_symlink() or not root.is_dir():
         raise ValueError("expected a snapshot directory")
     names = {entry.name for entry in root.iterdir() if is_catalog_root(entry.name)}
@@ -30,14 +31,14 @@ def load_snapshot(root):
     return packages, aliases
 
 
-def former_names(packages, history):
+def former_names(packages: Packages, history: Aliases | None) -> dict[str, str]:
     if not history:
         return {}
     names, aliases = check_snapshot(packages, history)
     return {key: names[rid] for key, rid in aliases.items()}
 
 
-def check_evidence(package, release, verified):
+def check_evidence(package: Package, release: Release, verified: Package) -> None:
     # Release notes are reviewer text. History still freezes them after approval.
     evidence = immutable_evidence(release)
     evidence.pop("releaseNotes", None)
@@ -49,7 +50,7 @@ def check_evidence(package, release, verified):
         raise ValueError(f"GitHub evidence differs: {package['repository']}:{release['tag']}")
 
 
-def _transition(before, after):
+def _transition(before: Path, after: Path) -> tuple[set[int], Packages, dict[str, str]]:
     old, reserved = load_snapshot(before)
     new, proposed = load_snapshot(after)
     check_history(old, new, before_aliases=reserved, after_aliases=proposed)
@@ -87,11 +88,14 @@ def validate_transition(before: Path, after: Path) -> set[int]:
 
 
 def validate_candidate(
-    before: Path, after: Path, *, token=None, transport=https_get, earlier_moves=()
+    before: Path,
+    after: Path,
+    *,
+    token: str | None = None,
+    transport: Transport = https_get,
 ) -> None:
     """Check a transition and verify current identities and selectable releases."""
     moved, new, former = _transition(before, after)
-    moved.update(earlier_moves)
     for key, package in new.items():
         repository = package["repository"]
         rid = package["repositoryId"]
@@ -104,10 +108,19 @@ def validate_candidate(
             if release["status"] == "withdrawn":
                 continue
             tag = release["tag"]
-            request = {"schemaVersion": 1, "action": "add-release", "repository": key, "tag": tag}
+            request: Request = {
+                "schemaVersion": 1,
+                "action": "add-release",
+                "repository": key,
+                "tag": tag,
+            }
             try:
                 verified = verify_release(
-                    request, new, token=token, transport=transport, former_names=former,
+                    request,
+                    new,
+                    token=token,
+                    transport=transport,
+                    former_names=former,
                 )
             except ValueError as error:
                 raise ValueError(f"{repository}:{tag}: {error}") from error
