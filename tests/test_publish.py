@@ -31,8 +31,10 @@ class PublishTests(unittest.TestCase):
                 case "$1" in
                     -fsS) echo '{"token":"test-only"}' ;;
                     -sS)
+                        if test -f "$LOG.pushed"; then STATUS=200; fi
+                        echo "fetch $STATUS" >> "$LOG"
                         printf '%s' "$MANIFEST" > "$3"
-                        if test -f "$LOG.pushed"; then echo 200; else echo "$STATUS"; fi ;;
+                        echo "$STATUS" ;;
                     *) exit 2 ;;
                 esac
             """,
@@ -122,9 +124,19 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn("pull", self.log.read_text())
         self.assertFalse(self.output.exists())
 
-    def test_failed_lookup_or_different_image_stops_publication(self) -> None:
-        for status in (200, 401, 403, 429, 500):
+    def test_different_pulled_image_stops_attestation(self) -> None:
+        self.assertNotEqual(self.publish(200, remote="sha256:" + "a" * 64), 0)
+        self.assertEqual(
+            self.log.read_text().splitlines(), ["image", "login", "fetch 200", "pull", "image"]
+        )
+        self.assertFalse(self.output.exists())
+
+    def test_failed_lookup_stops_before_pull_or_push(self) -> None:
+        for status in (401, 403, 429, 500):
             with self.subTest(status=status):
-                self.assertNotEqual(self.publish(status, remote="sha256:" + "a" * 64), 0)
-                self.assertNotIn("push", self.log.read_text())
+                self.log.unlink(missing_ok=True)
+                self.assertNotEqual(self.publish(status), 0)
+                self.assertEqual(
+                    self.log.read_text().splitlines(), ["image", "login", f"fetch {status}"]
+                )
                 self.assertFalse(self.output.exists())
