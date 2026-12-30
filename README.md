@@ -68,8 +68,9 @@ breaking changes. The package version is independent of the schema version.
    [workflow](.github/workflows/contracts.yml) requires the tag's commit to
    appear on the first-parent history of `main`. It validates the version,
    runs the checks, builds and tests the container, then publishes that same
-   image as `ghcr.io/smithplates/rusty-smithy-registry-impl:0.1.0`. It records
-   the digest and attaches a GitHub provenance attestation. Never reuse a version.
+   Linux amd64 image as `ghcr.io/smithplates/rusty-smithy-registry-impl:0.1.0`.
+   It checks the single-platform manifest by digest, pulls that digest and
+   attaches a GitHub provenance attestation. Never reuse a version.
 3. On first publication, make the GHCR package publicly readable and verify
    anonymous pulls. Pin [the setup action](action.yml) to the full release
    commit in the registry. Update the local uv dependency and lock in the same

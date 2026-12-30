@@ -23,7 +23,7 @@ else
     status=$?
     [[ $status == 2 ]] || exit "$status"
     echo "v$version is untagged. Building the pinned source revision."
-    digest=$(docker build -q .)
+    digest=$(docker build --platform linux/amd64 --provenance=false -q .)
     [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
 fi
 printf 'image=%s\n' "$digest" >> "$GITHUB_OUTPUT"

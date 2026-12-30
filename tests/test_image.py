@@ -50,7 +50,9 @@ class ImageTests(unittest.TestCase):
 
     def test_untagged_build_uses_action_directory(self) -> None:
         self.assertEqual(self.select(TAG_STATUS="2"), 0)
-        self.assertIn("docker build -q .", self.log.read_text())
+        self.assertIn(
+            "docker build --platform linux/amd64 --provenance=false -q .", self.log.read_text()
+        )
         self.assertEqual(self.output.read_text(), f"image={DIGEST}\n")
 
     def test_nested_action_verifies_its_own_pin_and_image_digest(self) -> None:

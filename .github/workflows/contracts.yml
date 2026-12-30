@@ -24,7 +24,7 @@ jobs:
       - id: version
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            git rev-list --first-parent origin/main | grep -Fx "$GITHUB_SHA"
+            git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$GITHUB_SHA"
             version=$(python3 -I scripts/version.py "$GITHUB_REF_NAME")
           else
             version=$(python3 -I scripts/version.py)
@@ -43,7 +43,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          docker build -t "$IMAGE:$VERSION" \
+          docker build --platform linux/amd64 --provenance=false -t "$IMAGE:$VERSION" \
             --label "org.opencontainers.image.version=$VERSION" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
           args=(--rm --network none --read-only -v "$PWD/tests/data/catalog:/catalog:ro" "$IMAGE:$VERSION")
