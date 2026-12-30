@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Smithplates/rusty-smithy-plugin-registry/main/schemas/v1/package.schema.json",
+  "title": "Reviewed package history",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "repository", "repositoryId", "releases"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "repository": {"$ref": "common.schema.json#/$defs/repository"},
+    "repositoryId": {"$ref": "common.schema.json#/$defs/id"},
+    "releases": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/release"}}
+  },
+  "$defs": {
+    "release": {
+      "type": "object", "additionalProperties": false,
+      "required": ["tag", "releaseId", "publishedAt", "status", "manifest", "metadata", "assets"],
+      "properties": {
+        "tag": {"$ref": "common.schema.json#/$defs/tag"},
+        "releaseId": {"$ref": "common.schema.json#/$defs/id"},
+        "publishedAt": {"$ref": "common.schema.json#/$defs/timestamp"},
+        "status": {"$ref": "common.schema.json#/$defs/status"},
+        "advisory": {"$ref": "common.schema.json#/$defs/text"},
+        "releaseNotes": {"type": "string"},
+        "manifest": {"$ref": "release.schema.json"},
+        "metadata": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/verifiedAsset",
+              "properties": {"asset": {"const": "rusty-smithy.json"}}
+            },
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["commit", "size", "sha256"],
+              "properties": {
+                "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+                "size": {"type": "integer", "minimum": 1},
+                "sha256": {"$ref": "common.schema.json#/$defs/sha256"}
+              }
+            }
+          ]
+        },
+        "assets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/verifiedAsset"}}
+      },
+      "if": {"properties": {"status": {"enum": ["deprecated", "withdrawn"]}}},
+      "then": {"required": ["advisory"]}
+    },
+    "verifiedAsset": {
+      "type": "object", "additionalProperties": false,
+      "required": ["asset", "assetId", "url", "size", "sha256"],
+      "properties": {
+        "asset": {"$ref": "common.schema.json#/$defs/filename"},
+        "assetId": {"$ref": "common.schema.json#/$defs/id"},
+        "url": {"type": "string", "pattern": "^https://api\\.github\\.com/repos/[^/]+/[^/]+/releases/assets/[1-9][0-9]*$"},
+        "size": {"type": "integer", "minimum": 1},
+        "sha256": {"$ref": "common.schema.json#/$defs/sha256"}
+      }
+    }
+  }
+}

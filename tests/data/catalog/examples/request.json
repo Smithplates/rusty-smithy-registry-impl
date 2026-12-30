@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "action": "add-release",
+  "repository": "example/tools",
+  "tag": "tools-v1.2.3"
+}

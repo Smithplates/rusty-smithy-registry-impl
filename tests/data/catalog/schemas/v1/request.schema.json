@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Smithplates/rusty-smithy-plugin-registry/main/schemas/v1/request.schema.json",
+  "title": "Request to register one published GitHub release",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "action", "repository", "tag"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "action": {"const": "add-release"},
+    "repository": {"$ref": "common.schema.json#/$defs/repository"},
+    "tag": {"$ref": "common.schema.json#/$defs/tag"}
+  }
+}

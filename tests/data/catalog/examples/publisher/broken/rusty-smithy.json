@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "Greeting",
+  "version": "latest",
+  "description": "This release intentionally lacks a numeric version.",
+  "authors": ["Example publisher"],
+  "models": [
+    {
+      "asset": "greeting.smithy",
+      "sha256": "8498999cf95b72ea1f6bd6a35a680c4cf00bd4a71956aa39b93dd5e043967e5c"
+    }
+  ]
+}

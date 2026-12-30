@@ -1,0 +1,19 @@
+name: Register a release
+description: Request review of one published GitHub release.
+title: "[Register] "
+body:
+  - type: textarea
+    id: request
+    attributes:
+      label: Registration request
+      description: Replace the example repository and exact tag. Keep the other fields unchanged.
+      render: json
+      value: |
+        {
+          "schemaVersion": 1,
+          "action": "add-release",
+          "repository": "example/tools",
+          "tag": "tools-v1.2.3"
+        }
+    validations:
+      required: true
