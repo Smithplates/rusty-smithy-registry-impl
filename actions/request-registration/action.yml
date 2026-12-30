@@ -1,0 +1,74 @@
+name: Request registration of a tag build
+description: Verify the published release in the tag workflow and open a registry issue for review.
+inputs:
+  repository:
+    description: Canonical public owner/repository.
+    required: true
+  repository-id:
+    description: Enrolled repository ID.
+    required: true
+  owner-id:
+    description: Enrolled owner ID.
+    required: true
+  workflow:
+    description: Expected filename under .github/workflows.
+    default: release.yml
+  tag-prefix:
+    description: Literal version prefix ending in v, matching [A-Za-z0-9_-]*v.
+    default: v
+  release-id:
+    description: Release ID from publish-release.
+    required: true
+  published-at:
+    description: Publication time from publish-release.
+    required: true
+  manifest-sha256:
+    description: Manifest digest from publish-release.
+    required: true
+  registry-issue-token:
+    description: Protected environment secret for Issues write on the registry alone.
+    required: true
+outputs:
+  issue-url:
+    description: URL of the newly created registration request.
+    value: ${{ steps.submit.outputs.issue-url }}
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      env:
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/tag-setup.sh"
+    - id: verify
+      shell: bash
+      env:
+        IMAGE: ${{ steps.tools.outputs.image }}
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        EXPECTED_REPOSITORY_ID: ${{ inputs.repository-id }}
+        EXPECTED_OWNER_ID: ${{ inputs.owner-id }}
+        EXPECTED_WORKFLOW: ${{ inputs.workflow }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        RELEASE_ID: ${{ inputs.release-id }}
+        PUBLISHED_AT: ${{ inputs.published-at }}
+        MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+        SOURCE_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/tag-run.sh" verify
+    - id: submit
+      shell: bash
+      env:
+        IMAGE: ${{ steps.tools.outputs.image }}
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        EXPECTED_REPOSITORY_ID: ${{ inputs.repository-id }}
+        EXPECTED_OWNER_ID: ${{ inputs.owner-id }}
+        EXPECTED_WORKFLOW: ${{ inputs.workflow }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        RELEASE_ID: ${{ inputs.release-id }}
+        PUBLISHED_AT: ${{ inputs.published-at }}
+        MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+        VERIFIED_EVENT: ${{ steps.verify.outputs.receipt }}
+        REGISTRY_ISSUE_TOKEN: ${{ inputs.registry-issue-token }}
+      run: |
+        bash "$GITHUB_ACTION_PATH/../../scripts/tag-run.sh" submit
+        cat "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"

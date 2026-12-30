@@ -3,7 +3,107 @@
 Validation and registration tools for the
 [rusty-smithy plugin registry](https://github.com/Smithplates/rusty-smithy-plugin-registry).
 The registry owns its schemas, reviewed package records, generated `plugin_db/`
-files and public actions. A merge to its `main` branch publishes one snapshot.
+files and manual registration process. A merge to its `main` branch publishes
+one snapshot. This repository supplies the protected tag actions.
+
+## Publish a plugin and request registration
+
+Use a single workflow triggered by a new protected version tag. A GitHub
+Release created with `GITHUB_TOKEN` can [suppress a second workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+Chain three jobs with `needs`, each on a fresh `ubuntu-24.04` runner:
+
+| Job | Permissions | Environment | Action in this repository |
+| --- | --- | --- | --- |
+| Build and test | `contents: read` | None | [stage](actions/stage/action.yml) or the publisher's own manifest builder |
+| Publish and verify downloads | `contents: write` | `plugin-release` | [publish-release](actions/publish-release/action.yml) |
+| Request review | `contents: read` | `registry-request` | [request-registration](actions/request-registration/action.yml) |
+
+Use `Smithplates/rusty-smithy-registry-impl/actions/NAME@COMMIT` with
+one reviewed full commit ID for all three actions. Review and protect the
+publisher's workflow and `main`. Restrict tag creation to release maintainers,
+prohibit tag moves and deletion, and enable immutable releases. Limit each
+environment to matching protected tags. Require independent approval and
+disable self-approval and bypass.
+
+Keep `SMITHPLATES_RELEASES_ENABLED` unset until
+[registry activation and enrollment](https://github.com/Smithplates/rusty-smithy-plugin-registry/blob/main/docs/publisher.md)
+are complete. GitHub can create a missing environment without protection.
+Gate both protected jobs on `vars.SMITHPLATES_RELEASES_ENABLED == 'true'`,
+the enrolled public repository and owner IDs, and the first attempt of a
+new protected tag push. Serialize by tag with cancellation disabled. Allow
+PR and manual rehearsals to run only the build. Keep checkout, publisher
+scripts and executable tests in that job.
+
+### Build the release artifact
+
+For a single Cargo package, run `actions/stage` from the checkout root
+after tests. Set either `model` to a Smithy file under `models/` or `binary`
+to a built Linux x86-64 executable under `target/release/`. Set
+`dependencies` to the exact `Owner/Repo:tag` prerequisites, one per line.
+The action creates `dist/` with the upload and `rusty-smithy.json`. Smoke-test
+the staged binary using the manifest arguments and projected JSON on stdin.
+
+For a custom distribution, stage a flat directory with the manifest,
+each declared model and at most one `smithy-run-v1` executable for
+`x86_64-unknown-linux-gnu`. Its filename must be `PLUGIN-x86_64-unknown-linux-gnu`
+and its arguments `--settings {settings} --output {output}`. Keep internal
+inventories outside the publication artifact. Upload the checked directory
+with a commit-pinned `actions/upload-artifact` and expose its `artifact-id`
+as a build job output.
+
+### Publish and submit
+
+Both protected actions take the following **reviewed literals**:
+
+- `repository` (canonical `Owner/Repo`), `repository-id` and `owner-id`.
+- `workflow` (filename under `.github/workflows/`, default `release.yml`)
+  and `tag-prefix` (default `v`, matching `[A-Za-z0-9_-]*v`). The prefix
+  precedes the exact numeric manifest version. The main generator uses
+  `rust-distribution.yml` and `rust-v`.
+
+Each checks the protected push and GitHub identities, requires the tagged
+commit on the first-parent history of `main` and reads the registry's
+current `main` into a read-only snapshot. Check the logged registry SHA.
+The registry must have `main` as its default branch, Issues enabled and
+both `register.yml` and `validate.yml` active.
+
+1. Pass `artifact-id` from the build to `actions/publish-release`.
+   Specify the expected `models` (filenames, one per line), `plugin` (bare
+   plugin ID) and `dependencies` (exact coordinates, one per line) in the
+   workflow. Omitted fields expect empty sets. Dependencies must already be
+   selectable in the registry. For `archives: 'true'`, also include
+   `REPO-VERSION-src.tar.gz`, `REPO-VERSION-x86_64-unknown-linux-gnu.tar.gz`
+   and a `sha256sum` file ending in `.sha256` for each. Use the lowercase
+   repository name and the [Smithplates distribution layout](src/registry_tools/distribution.py).
+   Each archive is limited to 32 MiB compressed and expanded, with up to
+   1,024 files. The artifact can contain at most 50 uploads, including the
+   manifest and sidecars.
+   The action checks the same-run artifact, uploads a draft with
+   `gh release create --draft --verify-tag` and compares every download
+   with the build before publishing that draft by ID. It then verifies
+   immutability and measures all public downloads again. Check the release
+   ID, publication time and SHA-256 values in the job summary.
+2. Map `release-id`, `published-at` and `manifest-sha256` from the action
+   to publish job outputs. Pass all three through `needs` to
+   `actions/request-registration`. Store `REGISTRY_ISSUE_TOKEN` only in the
+   protected `registry-request` environment. Pass it as `registry-issue-token`.
+   Use an expiring credential with **Issues: write** only on
+   `Smithplates/rusty-smithy-plugin-registry`. It can also edit and close
+   issues. Restrict enrollment accordingly.
+3. The request action checks the public release and its declared files
+   again, using read access. Only the issue step receives the registry
+   credential. Follow `issue-url` to the review request. A maintainer
+   must independently verify and approve the resulting catalog PR.
+
+If publication fails, inspect the release and any draft before acting.
+An upload or draft verification failure can leave an unpublished draft.
+Check repository immutability during enrollment: the publisher has no
+administration access and can only confirm it on the public release.
+Never replace published files or move a tag. Use a new version for
+corrections. After an uncertain submission check open and closed issues.
+Use the [manual form](https://github.com/Smithplates/rusty-smithy-plugin-registry/blob/main/docs/registration.md)
+only after confirming no request exists for the verified release. The
+actions reject reruns and never retry an ambiguous issue POST.
 
 ## Development
 

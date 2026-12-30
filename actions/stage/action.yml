@@ -1,0 +1,25 @@
+name: Stage a rusty-smithy package
+description: Write a fresh dist/ with a manifest and one Smithy IDL or Linux executable.
+inputs:
+  model:
+    description: Path to one models/NAME.smithy file. Omit for a binary.
+    required: false
+    default: ''
+  binary:
+    description: Path to target/release/<package.name> built for x86_64-unknown-linux-gnu.
+    required: false
+    default: ''
+  dependencies:
+    description: Exact Owner/Repo:tag prerequisites, one per line.
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Stage release files
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        BINARY: ${{ inputs.binary }}
+        DEPENDENCIES: ${{ inputs.dependencies }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../scripts/stage.py"

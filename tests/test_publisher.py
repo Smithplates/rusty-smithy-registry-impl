@@ -251,6 +251,16 @@ class PublisherTests(unittest.TestCase):
                 publisher.main(["submit"])
         self.assertEqual(len(self.issues), 31)
 
+    def test_issue_scan_requires_confirmed_end_after_the_last_allowed_page(self) -> None:
+        self.verify()
+        self.issues.extend([{"pull_request": {}}] * 3001)
+        with self.assertRaisesRegex(SystemExit, "open and closed"):
+            publisher.main(["submit"])
+        self.assertEqual(len(self.issues), 3001)
+        self.issues.pop()
+        publisher.main(["submit"])
+        self.assertEqual(parse_issue(cast(Issue, self.issues[-1])), REQUEST)
+
     def test_sample_publisher_through_review_preparation(self) -> None:
         root = self.output.parent
         stage = EXAMPLE / "dist"

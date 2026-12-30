@@ -2,6 +2,8 @@
 
 import json
 import shutil
+import subprocess
+import sys
 import unittest
 from collections.abc import Iterable
 from copy import deepcopy
@@ -130,6 +132,64 @@ class StagedCatalogTests(unittest.TestCase):
         rehearse.rehearse(self.root)
         packages, _ = validation.load_snapshot(self.root)
         self.assertEqual(len(packages["smithplates/models"]["releases"][0]["assets"]), 99)
+
+    def test_mixed_tag_cli_preserves_exact_prerequisites_and_default(self) -> None:
+        self.stage("Smithplates", models=5, plugin="smithplates")
+        self.stage("smithplates-cli", models=1)
+        directory = self.stage(
+            "smithplates-cli-rust",
+            plugin="smithplates-cli-rust",
+            requires=["Smithplates"],
+            tag="rust-v0.1.0",
+        )
+        path = directory / MANIFEST
+        manifest = contracts.parse("release", path.read_bytes())
+        manifest["dependencies"].append(
+            {"repository": "Smithplates/smithplates-cli", "tag": "v0.1.0"}
+        )
+        path.write_bytes(indexes.encode(manifest))
+        self.reject("unavailable dependency: smithplates/smithplates:rust-v0.1.0")
+
+        override = "Smithplates/Smithplates:rust-v0.1.0"
+        cli = [sys.executable, "-I", "-B", "-m", "registry_tools.rehearse"]
+        subprocess.run([*cli, "--tag", override, self.root], cwd=publisher.ROOT, check=True)
+        rehearse.rehearse(self.root, [override.lower()])
+        packages, _ = validation.load_snapshot(self.root)
+        expected = {
+            "Smithplates/Smithplates": "rust-v0.1.0",
+            "Smithplates/smithplates-cli": "v0.1.0",
+            "Smithplates/smithplates-cli-rust": "v0.1.0",
+        }
+        for name, tag in expected.items():
+            request = self.root / f"requests/{name.lower()}.json"
+            self.assertEqual(
+                contracts.parse("request", request.read_bytes()), publisher.request(name, tag)
+            )
+            self.assertEqual(packages[name.lower()]["releases"][0]["tag"], tag)
+
+    def test_multiple_overrides_preserve_tag_case_and_url_encoding(self) -> None:
+        self.stage("Provider", plugin="tool", requires=["Models"], tag="V0.1.0+Build")
+        self.stage("Models", models=1)
+        rehearse.rehearse(
+            self.root, ["Smithplates/Models:V0.1.0+Build", "smithplates/provider:tool-v1"]
+        )
+        packages, _ = validation.load_snapshot(self.root)
+        self.assertEqual(packages["smithplates/models"]["releases"][0]["tag"], "V0.1.0+Build")
+        self.assertEqual(packages["smithplates/provider"]["releases"][0]["tag"], "tool-v1")
+
+    def test_rejects_invalid_unused_and_duplicate_tag_overrides(self) -> None:
+        self.stage("Models", models=1)
+        for tags in (
+            ["Smithplates/Models"],
+            ["Smithplates/Models:latest"],
+            ["Smithplates/Models:rust-v0.1.x"],
+            ["Smithplates/Models:v1:extra"],
+            ["Smithplates/Missing:v1"],
+            ["Smithplates/Models:v1", "smithplates/models:v2"],
+        ):
+            with self.subTest(tags=tags), self.assertRaises(ValueError):
+                rehearse.rehearse(self.root, tags)
+            self.assertEqual(list(self.root.iterdir()), [self.root / "releases"])
 
     def reject(self, message: str) -> None:
         with self.assertRaisesRegex(ValueError, message):
