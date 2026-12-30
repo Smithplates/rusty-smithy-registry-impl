@@ -17,11 +17,14 @@ from referencing import Registry, Resource
 from referencing.jsonschema import ObjectSchema, SchemaRegistry
 
 from . import ROOT
+from .coordinates import DEVICE as DEVICE
+from .coordinates import check_coordinate
+from .coordinates import is_version_range as is_version_range
+from .coordinates import repository_key as repository_key
 from .models import Aliases, Asset, Coordinate, Manifest, Package, Release, Request, Search, Upload
 
 Document = Manifest | Package | Request | Aliases | Search
 
-DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])", re.ASCII | re.IGNORECASE)
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 
 
@@ -72,21 +75,6 @@ def check_strings(value: object) -> None:
         invalid_number(value)
 
 
-def repository_key(repository: str) -> str:
-    repository = repository.lower()
-    owner, name = repository.split("/")
-    if (
-        owner.endswith("-")
-        or "--" in owner
-        or name in (".", "..")
-        or name.endswith(".git")
-        or DEVICE.fullmatch(owner)
-        or DEVICE.fullmatch(name.split(".")[0])
-    ):
-        raise ValueError("invalid repository")
-    return repository
-
-
 def validate_repository(repository: str) -> str:
     """Validate a publisher repository before a release tag exists."""
     check_strings(repository)
@@ -97,38 +85,8 @@ def validate_repository(repository: str) -> str:
     return repository_key(repository)
 
 
-def is_version_range(tag: str) -> bool:
-    # Skip package prefixes. Wildcard text in prerelease or build metadata is literal.
-    release, plus, metadata = tag.lower().partition("+")
-    parts = release.split("-")
-    for index, part in enumerate(parts):
-        is_last = index == len(parts) - 1
-        core = part.removeprefix("v")
-        components = core.split(".")
-        if is_last and plus and not metadata and all(n.isdigit() for n in components):
-            return True
-        major, *rest = components
-        if rest:
-            if major.isdigit():
-                return "x" in rest or (is_last and bool(plus) and core.endswith("."))
-            if major == "x" and all(n.isdigit() or n == "x" for n in rest):
-                return True
-        elif is_last and major == "x":
-            return True
-    return False
-
-
 def coordinate(record: Coordinate) -> tuple[str, str]:
-    repository = repository_key(record["repository"])
-    tag = record["tag"]
-    if (
-        tag.lower() == "latest"
-        or ".." in tag
-        or tag.endswith((".", ".lock"))
-        or is_version_range(tag)
-    ):
-        raise ValueError("expected an exact release tag")
-    return repository, tag
+    return check_coordinate(record["repository"], record["tag"])
 
 
 def valid_host(host: str | None) -> bool:

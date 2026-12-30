@@ -426,25 +426,37 @@ class _GitHubRelease(TypedDict):
 
 
 @dataclass(frozen=True)
-class PublishedRelease:
-    """Additional constraints for the opt-in publisher workflow."""
-
+class Publisher:
     repository: str
     repository_id: int
     owner_id: int
-    release_id: int
-    published_at: str
-    commit: str
 
-    def check(self, repo: Mapping[str, object], release: Mapping[str, object], commit: str) -> None:
+    def check_repository(self, repo: Mapping[str, object]) -> None:
         if (
             repo["full_name"] != self.repository
             or _positive(repo["id"]) != self.repository_id
             or _positive(cast(Mapping[str, object], repo["owner"])["id"]) != self.owner_id
             or repo["fork"] is not False
             or repo["private"] is not False
-            or _positive(release["id"]) != self.release_id
+        ):
+            raise ValueError("unexpected publisher")
+
+
+@dataclass(frozen=True)
+class PublishedRelease(Publisher):
+    """Additional constraints for the opt-in publisher workflow."""
+
+    release_id: int
+    published_at: str
+    commit: str
+    require_immutable: bool = False
+
+    def check(self, repo: Mapping[str, object], release: Mapping[str, object], commit: str) -> None:
+        self.check_repository(repo)
+        if (
+            _positive(release["id"]) != self.release_id
             or release["draft"] is not False
+            or (self.require_immutable and release.get("immutable") is not True)
             or not self.published_at
             or release["published_at"] != self.published_at
             or _sha(commit) != self.commit
@@ -476,6 +488,97 @@ def _snapshot(
     return _Snapshot(
         canonical, _positive(repo["id"]), release_id, release["published_at"], tip, commit, assets
     )
+
+
+def check_push(
+    publisher: Publisher,
+    tag: str,
+    commit: str,
+    after: str,
+    token: str,
+    *,
+    transport: Transport = https_get,
+) -> str:
+    """A push can report an annotated object or its peeled commit."""
+    client = _GitHub(publisher.repository, token, transport)
+    publisher.check_repository(cast(_Repository, client.json("")))
+    tip, peeled = _resolve_tag(client, tag)
+    if peeled != commit or after not in (tip, peeled):
+        raise ValueError("unexpected tag target")
+    return tip
+
+
+def _measure_uploads(
+    client: _GitHub, assets: dict[str, _Asset], expected: dict[str, Proof]
+) -> None:
+    if {asset.name for asset in assets.values()} != expected.keys():
+        raise ValueError("unexpected release upload set")
+    for asset in assets.values():
+        proof = expected[asset.name]
+        upload, _ = asset.download(client, proof["size"])
+        if upload["size"] != proof["size"] or upload["sha256"] != proof["sha256"]:
+            raise ValueError("published bytes differ from staged bytes")
+
+
+def check_draft(
+    publisher: Publisher, tag: str, release_id: int, expected: dict[str, Proof], token: str
+) -> None:
+    """Read the new draft by ID. Never publish a different or incomplete upload."""
+    client = _GitHub(publisher.repository, token, https_get)
+    path = f"/releases/{release_id}"
+
+    def inventory() -> dict[str, _Asset]:
+        draft = cast(_GitHubRelease, client.json(path))
+        if (
+            _positive(draft["id"]) != release_id
+            or draft["url"] != client.root + path
+            or draft["tag_name"] != tag
+            or draft["draft"] is not True
+            or draft["published_at"] is not None
+        ):
+            raise ValueError("unexpected draft release")
+        return _inventory(client, release_id, draft["assets"])
+
+    assets = inventory()
+    _measure_uploads(client, assets, expected)
+    if inventory() != assets:
+        raise ValueError("draft changed while checking uploads")
+
+
+def confirm_uploads(
+    publisher: Publisher,
+    tag: str,
+    commit: str,
+    tip: str,
+    release_id: int,
+    expected: dict[str, Proof],
+    token: str,
+) -> PublishedRelease:
+    """Remeasure all published files, including any non-registry downloads."""
+    client = _GitHub(publisher.repository, token, https_get)
+    key = publisher.repository.lower()
+    snapshot = _snapshot(client, key, tag, None)
+    if (
+        snapshot.repository != publisher.repository
+        or snapshot.repository_id != publisher.repository_id
+        or snapshot.commit != commit
+        or snapshot.tip != tip
+        or snapshot.release_id != release_id
+    ):
+        raise ValueError("unexpected release identity or tag")
+    _measure_uploads(client, snapshot.assets, expected)
+    result = PublishedRelease(
+        publisher.repository,
+        publisher.repository_id,
+        publisher.owner_id,
+        snapshot.release_id,
+        snapshot.published,
+        commit,
+        require_immutable=True,
+    )
+    if _snapshot(client, key, tag, result) != snapshot:
+        raise ValueError("release changed while checking published bytes")
+    return result
 
 
 def verify_move(

@@ -1,0 +1,95 @@
+name: Publish a verified Smithy release
+description: Publish the tested files of a protected version tag and verify every download.
+inputs:
+  repository:
+    description: Canonical public owner/repository.
+    required: true
+  repository-id:
+    description: Enrolled repository ID.
+    required: true
+  owner-id:
+    description: Enrolled owner ID.
+    required: true
+  workflow:
+    description: Expected filename under .github/workflows.
+    default: release.yml
+  tag-prefix:
+    description: Literal prefix starting with a letter or digit and ending in v. Use ASCII letters, digits, underscores or hyphens.
+    default: v
+  artifact-id:
+    description: ID from the same run's upload-artifact step.
+    required: true
+  models:
+    description: Expected model upload filenames, one per line.
+    default: ''
+  plugin:
+    description: Expected Linux executable plugin ID, without target suffix.
+    default: ''
+  dependencies:
+    description: Expected owner/repository:tag prerequisites, one per line.
+    default: ''
+  archives:
+    description: Also require a source and Linux distribution archive with SHA-256 sidecars.
+    default: 'false'
+outputs:
+  release-id:
+    description: Verified published GitHub release ID.
+    value: ${{ steps.confirm.outputs.release-id }}
+  published-at:
+    description: Verified publication time.
+    value: ${{ steps.confirm.outputs.published-at }}
+  manifest-sha256:
+    description: SHA-256 of the uploaded rusty-smithy.json.
+    value: ${{ steps.confirm.outputs.manifest-sha256 }}
+runs:
+  using: composite
+  steps:
+    - id: tools
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ inputs.artifact-id }}
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        [[ $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]
+        mkdir "$RUNNER_TEMP/uploads"
+        bash "$GITHUB_ACTION_PATH/../../scripts/tag-setup.sh"
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ runner.temp }}/uploads
+        merge-multiple: true
+        digest-mismatch: error
+    - id: check
+      shell: bash
+      env:
+        IMAGE: ${{ steps.tools.outputs.image }}
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        EXPECTED_REPOSITORY_ID: ${{ inputs.repository-id }}
+        EXPECTED_OWNER_ID: ${{ inputs.owner-id }}
+        EXPECTED_WORKFLOW: ${{ inputs.workflow }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        MODELS: ${{ inputs.models }}
+        PLUGIN: ${{ inputs.plugin }}
+        DEPENDENCIES: ${{ inputs.dependencies }}
+        ARCHIVES: ${{ inputs.archives }}
+        SOURCE_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/tag-run.sh" preflight
+    - name: Verify the draft, publish it and compare public downloads
+      id: confirm
+      shell: bash
+      env:
+        IMAGE: ${{ steps.tools.outputs.image }}
+        EXPECTED_REPOSITORY: ${{ inputs.repository }}
+        EXPECTED_REPOSITORY_ID: ${{ inputs.repository-id }}
+        EXPECTED_OWNER_ID: ${{ inputs.owner-id }}
+        EXPECTED_WORKFLOW: ${{ inputs.workflow }}
+        TAG_PREFIX: ${{ inputs.tag-prefix }}
+        MODELS: ${{ inputs.models }}
+        PLUGIN: ${{ inputs.plugin }}
+        DEPENDENCIES: ${{ inputs.dependencies }}
+        ARCHIVES: ${{ inputs.archives }}
+        SOURCE_TOKEN: ${{ github.token }}
+        CHECKED: ${{ steps.check.outputs.checked }}
+      run: bash "$GITHUB_ACTION_PATH/../../scripts/tag-publish.sh"

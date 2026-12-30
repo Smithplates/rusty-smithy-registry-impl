@@ -12,7 +12,7 @@ import registry_tools
 
 from . import contracts, history, indexes
 from . import release_verifier as verifier
-from .models import Aliases, Manifest, Packages, Proof, Request
+from .models import Aliases, Manifest, Packages, Proof, Release, Request
 from .registration import Issue, parse_issue, parse_request_body
 from .registration_workflow import registry_api
 from .validation import load_snapshot
@@ -67,10 +67,21 @@ def check_stage(
     directory: Path, repository: str, packages: Packages, aliases: Aliases | None = None
 ) -> dict[str, Proof]:
     """Check flat uploads and return measured sizes and digests by filename."""
+    return check_uploads(*read_stage(directory), repository, packages, aliases)
+
+
+def check_uploads(
+    manifest: Manifest,
+    files: dict[str, Path],
+    metadata: Proof,
+    repository: str,
+    packages: Packages,
+    aliases: Aliases | None,
+) -> dict[str, Proof]:
+    """Check the exact v1 subset of a release, excluding distribution archives."""
     repository = contracts.validate_repository(repository)
     if aliases is not None and repository in aliases["aliases"]:
         raise ValueError("reserved alias; use the current repository name")
-    manifest, files, metadata = read_stage(directory)
     prior = packages.get(repository)
     if prior and any(r["manifest"]["version"] == manifest["version"] for r in prior["releases"]):
         raise ValueError("package version already registered")
@@ -131,7 +142,7 @@ def verify(
     *,
     catalog: Path = ROOT,
     transport: verifier.Transport = verifier.https_get,
-) -> None:
+) -> Release:
     packages, aliases = load_snapshot(catalog)
     key, tag = contracts.coordinate(data)
     prior = packages.get(key)
@@ -143,6 +154,7 @@ def verify(
     if prior:
         candidate["releases"] = prior["releases"] + candidate["releases"]
     history.check_snapshot({**packages, key: candidate}, aliases)
+    return candidate["releases"][-1]
 
 
 def _list_issues(token: str, page: int) -> list[Issue]:
@@ -163,10 +175,13 @@ def submit(data: Request, publisher: verifier.PublishedRelease, token: str) -> s
     body = "### Registration request\n\n```json\n" + indexes.encode(data).decode() + "```"
     issue = {"title": title, "body": body}
     coordinate = contracts.coordinate(data)
-    for page in range(1, 101):
+    # Confirm the end with an empty page even when GitHub returns a short one.
+    for page in range(1, 102):
         rows = _list_issues(token, page)
         if not rows:
             break
+        if page > 100:
+            raise ValueError("issue scan limit reached")
         for row in rows:
             if "pull_request" in row:
                 continue
@@ -178,9 +193,6 @@ def submit(data: Request, publisher: verifier.PublishedRelease, token: str) -> s
                 continue
             if contracts.coordinate(previous) == coordinate:
                 raise ValueError("tag already requested")
-    else:
-        raise ValueError("issue scan limit reached")
-
     created = cast(Issue, registry_api(REGISTRY, token, "issues", issue))
     number = created["number"]
     if type(number) is not int or number <= 0 or parse_issue(created) != data:
