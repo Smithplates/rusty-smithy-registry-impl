@@ -123,6 +123,15 @@ class ActionTests(Runner):
                 self.assertEqual(self.call("tag-setup.sh", action=action), 0)
         self.assertEqual(self.log.read_text().count("docker build"), 2)
 
+    def test_runner_cache_symlink_preserves_the_implementation_pin(self) -> None:
+        self.activate()
+        cached = self.temp / "action-cache"
+        self.source.rename(cached)
+        self.source.symlink_to(cached, target_is_directory=True)
+        for action in TAG_ACTIONS:
+            self.assertEqual(self.call("tag-setup.sh", action=action), 0)
+        self.assertEqual(self.log.read_text().count("docker build"), 2)
+
     def test_verification_and_request_only_forward_their_own_credential(self) -> None:
         for step in ("preflight", "draft", "confirm", "verify", "submit"):
             self.assertEqual(self.call("tag-run.sh", step), 0)

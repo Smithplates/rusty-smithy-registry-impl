@@ -59,7 +59,7 @@ def authorize(env: Mapping[str, str], event: Push) -> Build:
         or env["GITHUB_WORKFLOW_REF"] != f"{name}/.github/workflows/{workflow}@{ref}"
         or not re.fullmatch("[0-9a-f]{40}", sha)
         or env["GITHUB_WORKFLOW_SHA"] != sha
-        or not re.fullmatch(r"[A-Za-z0-9_-]*v", prefix)
+        or not re.fullmatch(r"(?:[A-Za-z0-9][A-Za-z0-9_-]*)?v", prefix)
         or not re.fullmatch(VERSION, version)
         or ref != f"refs/tags/{prefix}{version}"
         or event["ref"] != ref

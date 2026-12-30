@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on a fresh hosted runner. Never check out or execute publisher code.
 set -euo pipefail
-cd -- "$GITHUB_ACTION_PATH/../.."
+cd -L -- "$GITHUB_ACTION_PATH/../.."
 [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/tags/* && ${GITHUB_REF_PROTECTED,,} == true ]]
 [[ $GITHUB_REPOSITORY == "$EXPECTED_REPOSITORY" && $GITHUB_SHA =~ ^[a-f0-9]{40}$ ]]
 [[ $GITHUB_RUN_ATTEMPT == 1 && $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" ]]
@@ -49,7 +49,7 @@ for workflow in validate.yml register.yml; do
     fi
 done
 
-# The action directory includes actions/<name>. Resolve the implementation pin at its root.
-GITHUB_ACTION_PATH=$(pwd -P)
+# Preserve the commit-named directory even when it points into the runner's cache.
+GITHUB_ACTION_PATH=$PWD
 export GITHUB_ACTION_PATH
 bash scripts/image.sh

@@ -104,6 +104,19 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(TARGET, pack(TARGET, BINARY, mode=0o644))
 
+    def test_file_cannot_also_be_a_directory_in_either_order(self) -> None:
+        for suffix, files, name in (
+            ("src", SOURCE, "generator/src/nested"),
+            (TARGET, BINARY, "licenses/rust"),
+        ):
+            with self.subTest(suffix=suffix):
+                contents = files | {name + "/file": b"x"}
+                with self.assertRaisesRegex(ValueError, "directory"):
+                    self.check(suffix, pack(suffix, contents | {name: b"x"}))
+                extra = tarfile.TarInfo(f"{BASE}-{suffix}/{name}")
+                with self.assertRaisesRegex(ValueError, "directory"):
+                    self.check(suffix, pack(suffix, contents, extra=extra))
+
     def test_wrong_root_duplicate_unsafe_paths_and_links(self) -> None:
         root = f"{BASE}-{TARGET}/"
         for name in (

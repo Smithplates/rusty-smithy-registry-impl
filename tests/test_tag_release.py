@@ -187,6 +187,17 @@ class TagTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tag target"):
             self.invoke("preflight")
 
+    def test_tag_prefix_must_start_with_a_letter_or_digit(self) -> None:
+        self.event["ref"] = ref = "refs/tags/_v1.0.0"
+        with self.assertRaisesRegex(ValueError, "protected release tag"):
+            self.invoke(
+                "preflight",
+                GITHUB_REF=ref,
+                GITHUB_WORKFLOW_REF=f"{NAME}/.github/workflows/release.yml@{ref}",
+                TAG_PREFIX="_v",
+            )
+        self.assertFalse(self.api.calls)
+
     def test_manifest_and_prerequisites_checked_before_writes(self) -> None:
         for changes in (
             {"MODELS": "missing.smithy"},

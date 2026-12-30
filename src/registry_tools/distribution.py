@@ -5,7 +5,7 @@ import re
 import tarfile
 import tomllib
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .release_verifier import MAX_METADATA
 
@@ -58,6 +58,9 @@ def _members(path: Path, root: str, executable: str | None) -> dict[str, bytes]:
         tail = raw[archive.offset :]
         if len(tail) < 2 * tarfile.BLOCKSIZE or len(tail) % tarfile.BLOCKSIZE or any(tail):
             raise ValueError("invalid distribution tar ending")
+    for name in files:
+        if any(str(parent) in files for parent in PurePosixPath(name).parents):
+            raise ValueError("distribution file also used as a directory")
     return files
 
 

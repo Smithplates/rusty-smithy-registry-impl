@@ -14,7 +14,7 @@ inputs:
     description: Expected filename under .github/workflows.
     default: release.yml
   tag-prefix:
-    description: Literal version prefix ending in v, matching [A-Za-z0-9_-]*v.
+    description: Literal prefix starting with a letter or digit and ending in v. Use ASCII letters, digits, underscores or hyphens.
     default: v
   release-id:
     description: Release ID from publish-release.

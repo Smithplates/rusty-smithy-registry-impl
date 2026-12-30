@@ -57,8 +57,9 @@ Both protected actions take the following **reviewed literals**:
 
 - `repository` (canonical `Owner/Repo`), `repository-id` and `owner-id`.
 - `workflow` (filename under `.github/workflows/`, default `release.yml`)
-  and `tag-prefix` (default `v`, matching `[A-Za-z0-9_-]*v`). The prefix
-  precedes the exact numeric manifest version. The main generator uses
+  and `tag-prefix` (default `v`). Use ASCII letters, digits, underscores
+  or hyphens. Start with a letter or digit and end with `v` immediately
+  before the numeric manifest version. The main generator uses
   `rust-distribution.yml` and `rust-v`.
 
 Each checks the protected push and GitHub identities, requires the tagged
