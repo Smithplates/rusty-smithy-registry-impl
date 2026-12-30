@@ -10,7 +10,6 @@ runs:
     - id: image
       shell: bash
       env:
-        SOURCE_SHA: ${{ github.action_ref }}
         GH_TOKEN: ${{ github.token }}
       run: |
         cd -- "$GITHUB_ACTION_PATH"

@@ -7,7 +7,7 @@ files and public actions. A merge to its `main` branch publishes one snapshot.
 
 ## Development
 
-Install [uv](https://docs.astral.sh/uv/) and Git. From this checkout:
+Install [uv](https://docs.astral.sh/uv/), Git, Bash and `jq`. From this checkout:
 
 ```sh
 uv sync --locked
@@ -65,7 +65,8 @@ breaking changes. The package version is independent of the schema version.
    prohibit moving or deleting them.
 2. For an approved release, push `v` followed by the exact version, for
    example `v0.1.0`, at the approved `main` commit. The
-   [workflow](.github/workflows/contracts.yml) validates the tag and ancestry,
+   [workflow](.github/workflows/contracts.yml) requires the tag's commit to
+   appear on the first-parent history of `main`. It validates the version,
    runs the checks, builds and tests the container, then publishes that same
    image as `ghcr.io/smithplates/rusty-smithy-registry-impl:0.1.0`. It records
    the digest and attaches a GitHub provenance attestation. Never reuse a version.
@@ -73,6 +74,12 @@ breaking changes. The package version is independent of the schema version.
    anonymous pulls. Pin [the setup action](action.yml) to the full release
    commit in the registry. Update the local uv dependency and lock in the same
    review. To roll back, restore the preceding reviewed pins.
+
+If the upload succeeded but attestation failed, rerun the failed job while
+the tested artifact is retained. Publication is serialized per version.
+An existing image can only be attested again if its image ID matches the
+tested artifact. For different bytes or an expired artifact, release a new
+version. Never delete or move a published tag to retry.
 
 The setup action requires a GitHub-hosted Linux runner with Bash, Git,
 Python 3.11+, Docker and the GitHub CLI. Before a version is tagged, it builds

@@ -32,7 +32,8 @@ class ImageTests(unittest.TestCase):
         env = {
             "PATH": f"{self.root}:{os.environ['PATH']}",
             "GITHUB_OUTPUT": str(self.output),
-            "SOURCE_SHA": SOURCE,
+            "GITHUB_ACTION_PATH": f"/runner/_actions/Smithplates/rusty-smithy-registry-impl/{SOURCE}",
+            "GITHUB_ACTION_REF": "c" * 40,
             "LOG": str(self.log),
             "LOCAL_ID": DIGEST,
             "PUBLISHED": f"{IMAGE}@{DIGEST}",
@@ -52,7 +53,7 @@ class ImageTests(unittest.TestCase):
         self.assertIn("docker build -q .", self.log.read_text())
         self.assertEqual(self.output.read_text(), f"image={DIGEST}\n")
 
-    def test_tag_selects_verified_image_digest(self) -> None:
+    def test_nested_action_verifies_its_own_pin_and_image_digest(self) -> None:
         from importlib.metadata import version
 
         value = version("rusty-smithy-registry-impl")
@@ -68,7 +69,7 @@ class ImageTests(unittest.TestCase):
             {"TAG_STATUS": "128"},
             {"PULL_STATUS": "1"},
             {"VERIFY_STATUS": "1"},
-            {"SOURCE_SHA": "main"},
+            {"GITHUB_ACTION_PATH": "/runner/_actions/Smithplates/rusty-smithy-registry-impl/main"},
             {"PUBLISHED": f"other/image@{DIGEST}"},
             {"PUBLISHED": f"{IMAGE}@sha256:invalid"},
             {"TAG_STATUS": "2", "LOCAL_ID": "unversioned"},
