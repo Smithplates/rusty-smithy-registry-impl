@@ -64,6 +64,24 @@ class ActionTests(unittest.TestCase):
         self.assertIn("name: proposal-${{ needs.verify.outputs.attempt }}", review)
         self.assertIn("DIGEST: ${{ needs.verify.outputs.digest }}", review)
 
+    def test_guide_writer_uses_verified_attempt_and_separate_authorization(self) -> None:
+        workflow = Path(".github/workflows/site-guides.yml").read_text()
+        self.check_pins(workflow)
+        collect, writer = workflow.split("  open:")
+        self.assertIn("attempt: ${{ github.run_attempt }}", collect.split("    steps:")[0])
+        self.assertIn("name: site-guides-${{ github.run_attempt }}", collect)
+        self.assertIn("name: site-guides-${{ needs.collect.outputs.attempt }}", writer)
+        self.assertIn("DIGEST: ${{ needs.collect.outputs.digest }}", writer)
+        self.assertIn("needs.collect.outputs.digest != ''", writer)
+        self.assertIn("environment: site-guides", writer)
+        self.assertIn("repositories: smithplates.ai", writer)
+        self.assertNotIn("SITE_TOKEN", collect)
+        for job in (collect, writer):
+            self.assertIn("vars.SITE_GUIDES_ENABLED == 'true'", job)
+            self.assertIn("ref: ${{ github.workflow_sha }}", job)
+            self.assertIn("fetch-depth: 0", job)
+            self.assertIn("persist-credentials: false", job)
+
     def test_templates_trust_and_trigger_boundary(self) -> None:
         register = Path("templates/registration/register.yml").read_text()
         validate = Path("templates/registration/validate.yml").read_text()
