@@ -31,6 +31,15 @@ PNG = b64decode(
 )
 COMMIT = "a" * 40
 
+# Valid package evidence that cannot be rendered alongside the root index.md.
+INVALID_OUTPUTS = (
+    {"chart.png": PNG, "chart.png.md": b"Chart"},
+    {"Foo.md": b"Start", "foo/next.md": b"Next"},
+    {"index.html/next.md": b"Next"},
+    {"guide/index.md": b"Guide", "guide/INDEX.HTML/chart.png": PNG},
+    {"guide/page..md": b"Page"},
+)
+
 
 def record(path: str, data: bytes = b"# Guide\n") -> DocsFile:
     return {"path": path, "size": len(data), "sha256": sha256(data).hexdigest()}
@@ -410,6 +419,36 @@ class GuideTests(unittest.TestCase):
         (self.guide / "setup.md").write_bytes(b"# Other setup\n")
         with self.assertRaisesRegex(ValueError, "duplicate documentation route"):
             preflight(self.manifest, self.root)
+
+    def test_only_source_preflight_requires_portable_site_outputs(self) -> None:
+        for extra in INVALID_OUTPUTS:
+            with self.subTest(paths=list(extra)), TemporaryDirectory() as tmp:
+                files = {"index.md": b"# Guide\n", **extra}
+                self.files[:] = [record(path, data) for path, data in sorted(files.items())]
+                contracts.validate("package", self.doc)
+                for path, data in files.items():
+                    source = Path(tmp) / self.report["docsDir"] / path
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "output path"):
+                    preflight(self.manifest, Path(tmp))
+
+    def test_site_pages_can_share_directories_and_expand_past_source_limits(self) -> None:
+        longest = ("a" * 19 + "/") * 11 + "b" * 17 + ".md"
+        pages = [
+            "Foo.md",
+            "Foo/next.md",
+            "guide/index.md",
+            "guide/index/index.md",
+            "Com0/LPT0.md",
+            longest,
+        ]
+        for page in pages:
+            source = self.guide / page
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"# Guide\n")
+        files = preflight(self.manifest, self.root)["report"]["files"]
+        self.assertEqual(files, [record(path) for path in sorted(["index.md", *pages])])
 
     def test_publisher_command_and_missing_directory_diagnostic(self) -> None:
         manifest = self.root / "dist/rusty-smithy.json"

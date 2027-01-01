@@ -13,7 +13,7 @@ from registry_tools import release_verifier as verifier
 from registry_tools.models import Release
 
 from .fixtures import rename
-from .test_documentation import PNG, record
+from .test_documentation import INVALID_OUTPUTS, PNG, record
 from .test_release_verifier import (
     COMMIT,
     META,
@@ -268,12 +268,38 @@ class CollectionTests(unittest.TestCase):
                 api.file(GUIDE + "/file.md", data)
                 api.entries[GUIDE + "/file.md"]["path"] = name
                 api.verify()
-        for paths in (("Intro/a.md", "intro/b.md"), ("setup.md", "setup/index.md")):
-            with self.subTest(paths=paths), self.assertRaises(ValueError):
+        for paths in (
+            ("Intro/a.md", "intro/b.md"),
+            ("A.md/intro.md", "a.md"),
+            ("setup.md", "setup/index.md"),
+            ("guide/setup.md", "guide/setup/index.md"),
+        ):
+            with self.subTest(paths=paths):
                 api = Guides()
                 for path in paths:
                     api.file(GUIDE + "/" + path, SETUP)
-                api.verify()
+                with self.assertRaises(ValueError):
+                    api.verify()
+                self.assertFalse(any(path.startswith("/git/blobs/") for path in api.paths()))
+
+    def test_invalid_site_outputs_stop_registration_and_refetch_before_any_guide_blob(self) -> None:
+        for extra in INVALID_OUTPUTS:
+            with self.subTest(paths=list(extra)):
+                api = Guides(second="docs/check")
+                api.file("docs/check/index.md", SETUP)
+                release = api.reviewed()
+                files = release["docs"]["plugins"]["check-service"]["files"]
+                for path, data in extra.items():
+                    api.file("docs/check/" + path, data)
+                    files.append(record(path, data))
+                files.sort(key=lambda file: file["path"])
+                with self.assertRaisesRegex(ValueError, "output path"):
+                    api.verify()
+                with self.assertRaisesRegex(ValueError, "output path"):
+                    api.fetch(release)
+                tree = "/git/trees/" + api.tree("docs/check")["sha"]
+                self.assertEqual(api.paths().count(tree), 2)
+                self.assertFalse(any(path.startswith("/git/blobs/") for path in api.paths()))
 
     def test_invalid_sizes_stop_before_guide_downloads(self) -> None:
         for name, size in (
