@@ -14,7 +14,7 @@ from .registration_workflow import current_base, diagnostic
 from .site_proposals import REGISTRY, Proposal
 
 
-def approvals(history: History, event_name: str, raw: bytes, main: str) -> set[str]:
+def approvals(history: History, event_name: str, raw: bytes, main: str) -> tuple[set[str], str]:
     event = json.loads(raw)
     if event["repository"]["id"] != 1514154573 or event["repository"]["full_name"] != REGISTRY:
         raise ValueError("unexpected event repository")
@@ -22,13 +22,16 @@ def approvals(history: History, event_name: str, raw: bytes, main: str) -> set[s
         if event["after"] != main or event.get("forced") or event.get("deleted"):
             raise ValueError("expected a normal push to current main")
         start = history.position(event["before"])
-        return {sha for sha, pos in history.revisions.items() if pos > start}
+        return {sha for sha, pos in history.revisions.items() if pos > start}, ""
     if event_name == "workflow_dispatch" and event["ref"] in ("main", "refs/heads/main"):
         commit = event["inputs"]["approval"]
         history.position(commit)
         if not any(row["registryCommit"] == commit for row in history.approvals.values()):
             raise ValueError("select the main commit that first approved the release")
-        return {commit}
+        guide = event["inputs"].get("guide", "")
+        if not isinstance(guide, str):
+            raise ValueError("expected a guide selector string")
+        return {commit}, guide
     raise ValueError("expected push or dispatch on registry main")
 
 
@@ -56,13 +59,20 @@ def main(mode: str) -> None:
         raise ValueError("expected trusted registry checkout at the workflow commit")
     current_base(base)
     history = replay(base)
-    commits = approvals(
+    commits, guide = approvals(
         history,
         os.environ["GITHUB_EVENT_NAME"],
         Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes(),
         base,
     )
     batch = site_proposals.select(history, commits)
+    if guide:
+        # An operator may select one sibling after a stopped batch. Use only
+        # identities from the approval; the input never supplies a path.
+        key, _, plugin = guide.partition("/")
+        if key not in batch or plugin not in batch[key].release["docs"]["plugins"]:
+            raise ValueError("expected an eligible release-ID/plugin at this approval")
+        batch = {key: batch[key]}
     artifact = Path(os.environ["RUNNER_TEMP"]) / "guides/proposal.json"
     if mode == "collect":
         messages = ["No eligible plugin guides."]
@@ -78,12 +88,17 @@ def main(mode: str) -> None:
                 f"Approval: `{item.approval['registryCommit']}`."
                 for key, item in batch.items()
             ]
+            if guide:
+                messages.append(f"Only propose `{guide}`.")
         summarize("\n\n".join(messages))
     elif mode == "open":
         raw = artifact.read_bytes()
         if not batch or sha256(raw).hexdigest() != os.environ["DIGEST"]:
             raise ValueError("missing eligible releases or guide artifact digest mismatch")
-        open_reviews(history, site_proposals.restore(batch, raw), base)
+        proposals = site_proposals.restore(batch, raw)
+        if guide:
+            proposals = [p for p in proposals if p.metadata["plugin"] == plugin]
+        open_reviews(history, proposals, base)
     else:
         raise ValueError("expected collect or open")
     current_base(base)

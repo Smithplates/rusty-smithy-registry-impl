@@ -68,6 +68,7 @@ class ActionTests(unittest.TestCase):
         workflow = Path(".github/workflows/site-guides.yml").read_text()
         self.check_pins(workflow)
         collect, writer = workflow.split("  open:")
+        self.assertIn("      guide:", collect.split("permissions:")[0])
         self.assertIn("attempt: ${{ github.run_attempt }}", collect.split("    steps:")[0])
         self.assertIn("name: site-guides-${{ github.run_attempt }}", collect)
         self.assertIn("name: site-guides-${{ needs.collect.outputs.attempt }}", writer)

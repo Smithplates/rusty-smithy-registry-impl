@@ -409,6 +409,23 @@ class WriterTests(unittest.TestCase):
                 site.publish()
             self.assertFalse(site.writes)
 
+    def test_recheck_old_branch_catalog_before_opening_or_reusing_review(self) -> None:
+        for orphan in (True, False):
+            site = Site()
+            old = BASE | {PACKAGE: ("100644", b"outdated advisory")}
+            parent = site.commit(old)
+            site.head = site.commit(old | ADDITIONS, parent)
+            site.main = site.commit(BASE, parent)
+            if not orphan:
+                site.review()
+            with self.subTest(orphan=orphan), self.assertRaisesRegex(ValueError, "stale guide"):
+                site.publish()
+            self.assertFalse(site.writes)
+            site.main = site.commit(BASE | ADDITIONS, site.main)
+            if site.pulls:
+                site.pulls[0].update(state="closed", merged_at="2026-03-01T12:00:00Z")
+            self.assertIn("Already merged", site.publish())
+
     def test_reject_untrusted_branch_bases_and_bound_history(self) -> None:
         for kind in ("second parent", "merge", "too old"):
             site = Site()

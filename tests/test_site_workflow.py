@@ -152,6 +152,33 @@ class GuideJobs(unittest.TestCase):
             site_workflow.main("open")
         self.publish.assert_not_called()
 
+    def test_reconcile_one_sibling_still_checks_the_whole_release(self) -> None:
+        self.dispatch(self.approval, self.approval)
+        self.event_data(
+            ref="main", inputs={"approval": self.approval, "guide": "200/check-service"}
+        )
+        raw = self.collect()
+        self.assertIn("Only propose `200/check-service`", self.summary.read_text())
+        self.assertEqual(set(json.loads(raw)["200"]), {"report", "check-service"})
+        site_workflow.main("open")
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.args[0].metadata["plugin"], "check-service")
+        wrong = raw.replace(b"report", b"absent")
+        self.artifact.write_bytes(wrong)
+        os.environ["DIGEST"] = sha256(wrong).hexdigest()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            site_workflow.main("open")
+        self.publish.assert_called_once()
+
+    def test_manual_selection_is_exact_and_limited_to_eligible_guides(self) -> None:
+        self.dispatch(self.approval, self.approval)
+        for guide in ("report", "200/", "201/report", "200/Report", "200/../report", None):
+            self.event_data(ref="main", inputs={"approval": self.approval, "guide": guide})
+            with self.subTest(guide=guide), self.assertRaises(ValueError):
+                site_workflow.main("collect")
+        self.fetch.assert_not_called()
+        self.preflight.assert_not_called()
+
     def test_report_success_before_interrupted_write(self) -> None:
         self.collect()
         self.publish.side_effect = ["https://example.org/pull/1", OSError("interrupted")]

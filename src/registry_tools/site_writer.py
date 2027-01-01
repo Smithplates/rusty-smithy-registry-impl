@@ -148,7 +148,7 @@ class Batch:
         self.check_current = check_current
         self.check_catalog = check_catalog
         self.remaining = MAX_WRITES
-        self.catalog: dict[str, bytes] = {}
+        self.catalog: dict[tuple[str, str], bytes] = {}
         check_current()
         self.base = self.main()
         self.commit = self.read_commit(self.base)
@@ -157,10 +157,13 @@ class Batch:
         self.oldest = self.commit
         self.previous_tree: tuple[str, _Tree] | None = None
 
-    def catalog_blob(self, path: str) -> bytes:
-        if path not in self.catalog:
-            self.catalog[path] = self.blob(self.tree, path)
-        return self.catalog[path]
+    def catalog_blob(self, tree: _Tree, path: str) -> bytes:
+        if path not in tree:
+            raise ValueError(f"missing site file: {path}")
+        entry = tree[path]
+        if entry not in self.catalog:
+            self.catalog[entry] = self.blob(tree, path)
+        return self.catalog[entry]
 
     def preflight(self, proposals: list[Proposal]) -> list["_Writer"]:
         return [_Writer(self, p) for p in proposals]
@@ -254,16 +257,19 @@ class _Writer:
         allowed.add(f"{self.directory}/metadata.json")
         if self.files.keys() != allowed:
             raise ValueError("unexpected site proposal path")
-        key = repository_key(proposal.repository)
         try:
-            pin = batch.catalog_blob("sources/registry/metadata.json")
-            package = batch.catalog_blob(f"sources/registry/plugin_db/packages/{key}.json")
-            batch.check_catalog(pin, package, proposal)
+            self.verify_catalog(batch.tree)
         except ValueError as error:
             approval = proposal.metadata["registryCommit"]
             raise ValueError(
                 f"Refresh the site catalog for {proposal.repository} (approval {approval}): {error}"
             ) from error
+
+    def verify_catalog(self, tree: _Tree) -> None:
+        key = repository_key(self.proposal.repository)
+        pin = self.batch.catalog_blob(tree, "sources/registry/metadata.json")
+        package = self.batch.catalog_blob(tree, f"sources/registry/plugin_db/packages/{key}.json")
+        self.batch.check_catalog(pin, package, self.proposal)
 
     def head(self) -> str | None:
         refs = _rows(self.api("git/matching-refs/heads/" + quote(self.branch), None))
@@ -288,7 +294,9 @@ class _Writer:
         ):
             raise ValueError("conflicting site snapshot")
 
-    def check_branch(self, head: str, staged: _Commit | None = None) -> None:
+    def check_branch(
+        self, head: str, staged: _Commit | None = None, *, merged: bool = False
+    ) -> None:
         commit = self.batch.read_commit(head)
         if staged is not None and commit != staged:
             raise ValueError("unexpected staged site commit")
@@ -300,6 +308,14 @@ class _Writer:
         if prior or before != after:
             raise ValueError("conflicting site branch; expected only a new snapshot")
         self.check_snapshot(snapshot)
+        catalog = "sources/registry"
+        if not merged and original.get(catalog) != self.batch.tree.get(catalog):
+            try:
+                self.verify_catalog(original)
+            except ValueError as error:
+                raise ValueError(
+                    f"stale guide branch {self.branch}; update and review manually"
+                ) from error
 
     def write_object(self, path: str, payload: _Object) -> str:
         self.guard()
@@ -378,7 +394,7 @@ class _Writer:
         if snapshot:
             self.check_snapshot(snapshot)
             if head is not None:
-                self.check_branch(head)
+                self.check_branch(head, merged=True)
             self.guard(head)
             pull = self.review()
             if pull is not None:
