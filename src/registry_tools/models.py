@@ -23,6 +23,7 @@ class Plugin(TypedDict):
     protocol: Literal["smithy-run-v1"]
     args: list[str]
     targets: dict[str, Asset]
+    docsDir: NotRequired[str]
     before: NotRequired[list[str]]
     after: NotRequired[list[str]]
 
@@ -61,6 +62,19 @@ class Upload(Proof):
     url: str
 
 
+class DocsFile(Proof):
+    path: str
+
+
+class PluginDocs(TypedDict):
+    files: list[DocsFile]
+
+
+class Docs(TypedDict):
+    sourceCommit: str
+    plugins: dict[str, PluginDocs]
+
+
 Status = Literal["active", "deprecated", "withdrawn"]
 
 
@@ -74,6 +88,7 @@ class Release(TypedDict):
     manifest: Manifest
     metadata: Tagged | Upload
     assets: list[Upload]
+    docs: NotRequired[Docs]
 
 
 class Package(TypedDict):

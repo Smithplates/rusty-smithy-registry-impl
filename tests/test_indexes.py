@@ -110,6 +110,20 @@ class IndexTests(unittest.TestCase):
             update(self.root, check=True)
         self.assertEqual(before, self.snapshot())
 
+    def test_serialized_package_must_fit_host_before_replacing_snapshot(self) -> None:
+        self.original["releaseNotes"] = "é"
+        self.write(self.package)
+        update(self.root, check=False)
+        before = self.snapshot()
+        size = len(before[Path("packages/example/tools.json")])
+        with patch("registry_tools.indexes.MAX_CATALOG_FILE", size):
+            update(self.root, check=True)
+            self.original["releaseNotes"] = "€"
+            self.write(self.package)
+            with self.assertRaisesRegex(ValueError, "packages/example/tools.json exceeds"):
+                update(self.root, check=False)
+        self.assertEqual(before, self.snapshot())
+
     def test_cross_repository_id_collisions_fail_before_writes(self) -> None:
         self.write(self.package)
         update(self.root, check=False)
