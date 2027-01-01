@@ -269,6 +269,18 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(site.publish(), URL)
         self.assertEqual(site.writes, WRITES)
 
+    def test_retry_shares_one_first_parent_walk_and_historical_tree(self) -> None:
+        site = Site()
+        original = site.main
+        old_tree = site.commits[original]["tree"]["sha"]
+        for i in range(40):
+            site.main = site.commit(BASE | {"news": ("100644", str(i).encode())}, site.main)
+        batch = site.batch()
+        for _ in range(128):
+            self.assertIn(PIN, batch.parent_tree(original))
+        self.assertEqual(sum(path.startswith("git/commits/") for path in site.calls), 41)
+        self.assertEqual(site.calls.count(f"git/trees/{old_tree}?recursive=1"), 1)
+
     def test_site_identity_and_committed_catalog_required_for_both_calls(self) -> None:
         for key, value in (("id", 1), ("full_name", "Elsewhere/site")):
             site = Site()
@@ -484,6 +496,27 @@ class WriterTests(unittest.TestCase):
         with patch.object(site, "post", reject), self.assertRaisesRegex(ValueError, "multiple"):
             site.publish()
         self.assertEqual(len(site.pulls), 2)
+
+    def test_closed_during_confirmation_never_reports_an_open_pr(self) -> None:
+        for state in ("new", "orphan", "open"):
+            site = Site()
+            if state != "new":
+                site.head = site.commit(BASE | ADDITIONS, site.main)
+            if state == "open":
+                site.review()
+            current = site.current
+
+            def reject() -> None:
+                current()
+                if site.pulls and any(p.startswith("pulls?") for p in site.calls):
+                    site.pulls[0].update(state="closed")
+
+            with (
+                self.subTest(state=state),
+                patch.object(site, "current", reject),
+                self.assertRaisesRegex(ValueError, "closed"),
+            ):
+                site.publish()
 
     def test_closed_deleted_ambiguous_or_divergent_reviews(self) -> None:
         for change in ("closed", "deleted", "duplicate", "sha", "ref", "id", "full_name"):

@@ -153,6 +153,9 @@ class Batch:
         self.base = self.main()
         self.commit = self.read_commit(self.base)
         self.tree = self.read_tree(self.commit.tree)
+        self.mainline = {self.base: self.commit}
+        self.oldest = self.commit
+        self.previous_tree: tuple[str, _Tree] | None = None
 
     def catalog_blob(self, path: str) -> bytes:
         if path not in self.catalog:
@@ -176,6 +179,20 @@ class Batch:
         if _sha(commit) != sha:
             raise ValueError("unexpected site commit")
         return _Commit(_sha(commit.get("tree")), tuple(map(_sha, _rows(commit.get("parents")))))
+
+    def parent_tree(self, parent: str) -> _Tree:
+        # Share the first-parent walk across retries. Keep only one historical tree in memory.
+        if parent == self.base:
+            return self.tree
+        while parent not in self.mainline:
+            if len(self.mainline) > MAX_HISTORY or not self.oldest.parents:
+                raise ValueError("branch base outside checked site main first-parent history")
+            sha = self.oldest.parents[0]
+            self.oldest = self.mainline[sha] = self.read_commit(sha)
+        oid = self.mainline[parent].tree
+        if self.previous_tree is None or self.previous_tree[0] != oid:
+            self.previous_tree = oid, self.read_tree(oid)
+        return self.previous_tree[1]
 
     def read_tree(self, sha: str) -> _Tree:
         data = _object(self.api(f"git/trees/{sha}?recursive=1", None))
@@ -277,16 +294,7 @@ class _Writer:
             raise ValueError("unexpected staged site commit")
         if len(commit.parents) != 1:
             raise ValueError("expected one site branch parent")
-        parent = commit.parents[0]
-        sha, base = self.base, self.batch.commit
-        for _ in range(MAX_HISTORY):
-            if sha == parent or not base.parents:
-                break
-            sha = base.parents[0]
-            base = self.batch.read_commit(sha)
-        if sha != parent:
-            raise ValueError("branch base outside checked site main first-parent history")
-        original = self.batch.tree if sha == self.base else self.batch.read_tree(base.tree)
+        original = self.batch.parent_tree(commit.parents[0])
         before, prior = _split(original, self.directory)
         after, snapshot = _split(self.batch.read_tree(commit.tree), self.directory)
         if prior or before != after:
@@ -371,10 +379,10 @@ class _Writer:
             self.check_snapshot(snapshot)
             if head is not None:
                 self.check_branch(head)
+            self.guard(head)
             pull = self.review()
             if pull is not None:
                 self.check_review(pull, head, merged=True)
-            self.guard(head)
             return f"Already merged: {self.directory}"
 
         title, body = self.proposal.review()
@@ -402,10 +410,10 @@ class _Writer:
                 if pull is None:
                     raise
             else:
-                url = self.check_review(_object(created), head, merged=False)
-                pull = self.review()
-                if pull is None or self.check_review(pull, head, merged=False) != url:
-                    raise ValueError("site review changed during creation")
+                pull = _object(created)
         url = self.check_review(pull, head, merged=False)
         self.guard(head)
+        final = self.review()
+        if final is None or self.check_review(final, head, merged=False) != url:
+            raise ValueError("site review changed; inspect before retrying")
         return url
