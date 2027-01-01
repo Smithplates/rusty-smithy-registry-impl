@@ -12,6 +12,9 @@ from .contracts import parse
 from .history import check_snapshot_ids
 from .models import Package, Packages, Release, Search, SearchRow
 
+# The host reads each catalog blob under this limit, including release evidence.
+MAX_CATALOG_FILE = 8 * 1024**2
+
 
 def files(root: Path) -> Iterator[Path]:
     """Inspect the entire tree before reading or replacing any files."""
@@ -93,9 +96,11 @@ def generate(packages: Packages) -> dict[str, bytes]:
             releases.append({**release, "assets": assets})
         snapshot: Package = {**package, "releases": releases}
         result[f"packages/{key}.json"] = encode(snapshot)
-    search = encode(index)
-    parse("search", search)
-    result["search-index.json"] = search
+    result["search-index.json"] = encode(index)
+    for path, data in result.items():
+        if len(data) > MAX_CATALOG_FILE:
+            raise ValueError(f"plugin_db/{path} exceeds the host limit of {MAX_CATALOG_FILE} bytes")
+    parse("search", result["search-index.json"])
     return result
 
 

@@ -16,7 +16,7 @@ from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry, Resource
 from referencing.jsonschema import ObjectSchema, SchemaRegistry
 
-from . import ROOT
+from . import ROOT, documentation
 from .coordinates import DEVICE as DEVICE
 from .coordinates import check_coordinate
 from .coordinates import is_version_range as is_version_range
@@ -188,6 +188,7 @@ def check_package(package: Package) -> None:
         releases.add(release["releaseId"])
         datetime.fromisoformat(release["publishedAt"])
         expected = advertised_assets(manifest, repo)
+        documentation.check_docs(release)
         records = release["assets"]
         if len(records) != len(expected) or {a["asset"]: a["sha256"] for a in records} != expected:
             raise ValueError("verified assets must match the manifest exactly")
@@ -260,12 +261,19 @@ def validate(kind: str, data: object) -> None:
     try:
         validators()[kind].validate(data)
     except ValidationError as error:
+        if error.path and error.path[-1] == "docsDir":
+            raise ValueError(
+                f"{error.json_path}: expected a repository-relative directory such as "
+                "docs/report/ (1–240 ASCII characters, at most 12 components)"
+            ) from error
         raise ValueError(f"{error.json_path}: {error.message}") from error
 
     if kind == "request":
         coordinate(cast(Request, data))
     elif kind == "release":
-        advertised_assets(cast(Manifest, data))
+        manifest = cast(Manifest, data)
+        advertised_assets(manifest)
+        documentation.directories(manifest)
     elif kind == "package":
         check_package(cast(Package, data))
     elif kind == "search":
@@ -294,8 +302,23 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("kind", choices=sorted(validators()))
     cli.add_argument("file", type=Path)
+    cli.add_argument(
+        "--source-root",
+        type=Path,
+        help="also check release docsDir files in this publisher checkout",
+    )
     args = cli.parse_args()
+    if args.source_root is not None and args.kind != "release":
+        cli.error("--source-root requires a release manifest")
     try:
-        parse(args.kind, args.file.read_bytes())
+        document = parse(args.kind, args.file.read_bytes())
+        if args.source_root is not None:
+            inventories = documentation.preflight(cast(Manifest, document), args.source_root)
+            for name, inventory in inventories.items():
+                files = inventory["files"]
+                size = sum(file["size"] for file in files)
+                file_unit = "file" if len(files) == 1 else "files"
+                size_unit = "byte" if size == 1 else "bytes"
+                print(f"{name}: {len(files)} documentation {file_unit}, {size} {size_unit}")
     except (ValueError, OSError) as error:
         cli.error(str(error))

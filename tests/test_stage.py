@@ -61,6 +61,7 @@ class StageActionTests(unittest.TestCase):
         spec = action.read_text()
         for name in ("model", "binary", "dependencies"):
             self.assertIn(f"{name.upper()}: ${{{{ inputs.{name} }}}}", spec)
+        self.assertIn("DOCS_DIR: ${{ inputs.docs-dir }}", spec)
         self.assertIn('run: python3 -I "$GITHUB_ACTION_PATH/../../scripts/stage.py"', spec)
         self.assertNotIn("token", spec.lower())
         self.assertNotIn("uses:", spec)
@@ -94,6 +95,37 @@ class StageActionTests(unittest.TestCase):
         )
         self.assertEqual(files[MANIFEST].read_bytes(), indexes.encode(manifest))
         publisher.check_stage(self.dist, "Smithplates/smithplates-cli", {})
+
+    def test_docs_are_checked_in_the_checkout_and_never_staged(self) -> None:
+        docs = Path("docs/guide")
+        (docs / "pages").mkdir(parents=True)
+        (docs / "index.md").write_bytes(b"[Setup](pages/setup.md)\n")
+        (docs / "pages/setup.md").write_bytes(b"# Setup\n")
+        subprocess.run(
+            [sys.executable, "-I", "-B", "-S", ROOT / "scripts/stage.py"],
+            env={"BINARY": BINARY, "DOCS_DIR": "docs/guide/"},
+            check=True,
+        )
+        manifest, files, _ = publisher.read_stage(self.dist)
+        self.assertEqual(manifest["plugins"][0]["docsDir"], "docs/guide/")
+        self.assertEqual(set(files), {MANIFEST, f"smithplates-cli-rust-{TARGET}"})
+        self.assertEqual(files[MANIFEST].read_bytes(), indexes.encode(manifest))
+        publisher.check_stage(self.dist, REPOSITORY, {})
+
+    def test_bad_docs_never_create_dist(self) -> None:
+        with self.assertRaisesRegex(ValueError, "plugin binary"):
+            stage.stage(MODEL, "", "", "docs")
+        for directory in ("", "../docs", "docs//", "missing"):
+            with self.subTest(directory=directory), self.assertRaisesRegex(ValueError, "docsDir"):
+                stage.stage("", BINARY, "", directory)
+        Path("docs").mkdir()
+        with self.assertRaisesRegex(ValueError, "index.md"):
+            stage.stage("", BINARY, "", "docs")
+        Path("docs/index.md").write_bytes(b"# Setup\n")
+        self.cargo.write_text(CARGO.replace('license = "MIT"', ""))
+        with self.assertRaisesRegex(ValueError, "license"):
+            stage.stage("", BINARY, "", "docs")
+        self.assertFalse(self.dist.exists())
 
     def test_missing_action_sources_cannot_fall_back_to_installed_package(self) -> None:
         script = Path("incomplete/scripts/stage.py")

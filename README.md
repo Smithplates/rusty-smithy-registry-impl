@@ -43,6 +43,16 @@ to a built Linux x86-64 executable under `target/release/`. Set
 The action creates `dist/` with the upload and `rusty-smithy.json`. Smoke-test
 the staged binary using the manifest arguments and projected JSON on stdin.
 
+For a plugin guide, set `docs-dir: docs/report/` alongside `binary`. This
+confirms permission to redistribute all included pages and images with
+attribution. The action checks the source tree before creating `dist/`,
+preserves `docsDir` in the manifest and leaves the guide in the repository.
+Commit it before tagging. This helper uses `Smithplates contributors` as
+the author and requires `package.license` for guides. Use a custom manifest
+for different credits. See the
+[publisher guide](https://github.com/Smithplates/rusty-smithy-plugin-registry/blob/main/docs/publisher.md#include-plugin-guides)
+for limits and the offline check.
+
 For a custom distribution, stage a flat directory with the manifest,
 each declared model and at most one `smithy-run-v1` executable for
 `x86_64-unknown-linux-gnu`. Its filename must be `PLUGIN-x86_64-unknown-linux-gnu`
@@ -134,6 +144,7 @@ PY="$PWD/.venv/bin/python"
 git clone https://github.com/Smithplates/rusty-smithy-plugin-registry.git ../catalog
 cd ../catalog
 "$PY" -I -m registry_tools.contracts release examples/rusty-smithy.json
+"$PY" -I -m registry_tools.contracts release examples/docs/rusty-smithy.json --source-root examples/docs
 "$PY" -I -m registry_tools.indexes --check
 ```
 

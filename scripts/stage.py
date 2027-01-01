@@ -19,6 +19,8 @@ if __name__ == "__main__":
 from registry_tools.coordinates import DEVICE as DEVICE
 from registry_tools.coordinates import check_coordinate
 from registry_tools.coordinates import is_exact_tag as is_exact_tag
+from registry_tools.documentation import preflight
+from registry_tools.models import Asset, Coordinate, Manifest, Plugin
 
 TARGET = "x86_64-unknown-linux-gnu"
 MAX_METADATA = 256 * 1024
@@ -68,11 +70,11 @@ def cargo() -> dict[str, str]:
     return fields
 
 
-def parse_dependencies(raw: str) -> list[dict[str, str]]:
+def parse_dependencies(raw: str) -> list[Coordinate]:
     if not raw:
         return []
     seen = {os.getenv("GITHUB_REPOSITORY", "").lower()}
-    result = []
+    result: list[Coordinate] = []
     for line in raw.replace("\r\n", "\n").removesuffix("\n").split("\n"):
         repository, _, tag = line.partition(":")
         try:
@@ -86,9 +88,11 @@ def parse_dependencies(raw: str) -> list[dict[str, str]]:
     return result
 
 
-def stage(model: str, binary: str, dependencies: str) -> None:
+def stage(model: str, binary: str, dependencies: str, docs_dir: str | None = None) -> None:
     if bool(model) == bool(binary):
         raise ValueError("supply exactly one of model or binary")
+    if model and docs_dir is not None:
+        raise ValueError("docsDir requires a plugin binary")
     package = cargo()
     name = package["name"]
     source = Path(model or binary)
@@ -101,26 +105,32 @@ def stage(model: str, binary: str, dependencies: str) -> None:
             raise ValueError("expected target/release/<package.name>")
         filename = f"{name}-{TARGET}"
 
-    manifest: dict[str, object] = {
+    manifest: Manifest = {
         "schemaVersion": 1,
-        **package,
+        "name": name,
+        "description": package["description"],
+        "version": package["version"],
         "authors": ["Smithplates contributors"],
     }
+    if "license" in package:
+        manifest["license"] = package["license"]
     if coordinates := parse_dependencies(dependencies):
         manifest["dependencies"] = coordinates
     data = read_file(source, MAX_ASSET, executable=bool(binary))
-    asset = {"asset": filename, "sha256": sha256(data).hexdigest()}
+    asset: Asset = {"asset": filename, "sha256": sha256(data).hexdigest()}
     if model:
         manifest["models"] = [asset]
     else:
-        manifest["plugins"] = [
-            {
-                "name": name,
-                "protocol": "smithy-run-v1",
-                "args": ["--settings", "{settings}", "--output", "{output}"],
-                "targets": {TARGET: asset},
-            }
-        ]
+        plugin: Plugin = {
+            "name": name,
+            "protocol": "smithy-run-v1",
+            "args": ["--settings", "{settings}", "--output", "{output}"],
+            "targets": {TARGET: asset},
+        }
+        manifest["plugins"] = [plugin]
+        if docs_dir is not None:
+            plugin["docsDir"] = docs_dir
+            preflight(manifest, Path.cwd())
     raw = (json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode()
     if len(raw) > MAX_METADATA:
         raise ValueError("manifest exceeds the size limit")
@@ -137,7 +147,12 @@ def stage(model: str, binary: str, dependencies: str) -> None:
 
 if __name__ == "__main__":
     try:
-        stage(os.getenv("MODEL", ""), os.getenv("BINARY", ""), os.getenv("DEPENDENCIES", ""))
+        stage(
+            os.getenv("MODEL", ""),
+            os.getenv("BINARY", ""),
+            os.getenv("DEPENDENCIES", ""),
+            os.getenv("DOCS_DIR") or None,
+        )
     except FileExistsError:
         raise SystemExit("Expected a fresh checkout without dist/.") from None
     except (OSError, RecursionError, tomllib.TOMLDecodeError, UnicodeError):
