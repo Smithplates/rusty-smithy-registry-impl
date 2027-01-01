@@ -309,6 +309,43 @@ class GuideTests(unittest.TestCase):
                 self.files[:] = [record(path) for path in paths]
                 contracts.validate("package", self.doc)
 
+    def test_shared_directory_requires_identical_files_and_proofs(self) -> None:
+        self.check["docsDir"] = "docs/report"
+        self.files.append(record("setup.md"))
+        plugins = self.release["docs"]["plugins"]
+        plugins["check-service"] = {"files": [record("index.md"), record("setup.md")]}
+        contracts.validate("package", self.doc)
+        for change in ({"size": 9}, {"sha256": "0" * 64}, {"path": "start.md"}):
+            with (
+                self.subTest(change=change),
+                patch.dict(self.files[1], change),
+                self.assertRaisesRegex(ValueError, "conflicting docs"),
+            ):
+                check_docs(self.release)
+        self.files.pop()
+        with self.assertRaisesRegex(ValueError, "conflicting docs"):
+            contracts.validate("package", self.doc)
+
+    def test_nested_directory_requires_exact_parent_subtree(self) -> None:
+        self.check["docsDir"] = "docs/report/more"
+        self.files.extend([record("more/index.md"), record("more2.md")])
+        self.release["docs"]["plugins"]["check-service"] = {"files": [record("index.md")]}
+        contracts.validate("package", self.doc)
+        for case, subtree in (
+            ("absent from parent", []),
+            ("absent from child", [record("more/index.md"), record("more/setup.md")]),
+            ("different bytes", [record("more/index.md", b"# Other\n")]),
+            ("prefix case", [record("More/index.md")]),
+            ("sibling directory", [record("more2/index.md")]),
+        ):
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "conflicting docs"):
+                self.files[:] = sorted([record("index.md"), *subtree], key=lambda f: f["path"])
+                check_docs(self.release)
+        self.check["docsDir"] = "docs/report/more.md"
+        self.files[:] = [record("index.md"), record("more.md")]
+        with self.assertRaisesRegex(ValueError, "conflicting docs"):
+            check_docs(self.release)
+
     def test_shared_directory_counts_towards_both_release_limits_twice(self) -> None:
         self.check["docsDir"] = "docs/report"
         for number in range(63):

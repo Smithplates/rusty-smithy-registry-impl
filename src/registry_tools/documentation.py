@@ -148,6 +148,22 @@ def _check_files(name: str, files: list[DocsFile]) -> None:
         raise ValueError(f"{name}: docsDir must contain index.md")
 
 
+def _check_overlaps(roots: dict[str, str], plugins: dict[str, PluginDocs]) -> None:
+    """A shared or nested directory must have one inventory at the source commit."""
+    for parent, root in roots.items():
+        for child, path in roots.items():
+            if parent == child or not (path + "/").startswith(root + "/"):
+                continue
+            prefix = (path + "/").removeprefix(root + "/")
+            subtree: list[DocsFile] = [
+                {**file, "path": file["path"].removeprefix(prefix)}
+                for file in plugins[parent]["files"]
+                if file["path"].startswith(prefix)
+            ]
+            if subtree != plugins[child]["files"]:
+                raise ValueError(f"{parent} and {child}: conflicting docs evidence for {path}")
+
+
 def check_docs(release: Release) -> None:
     """Bind reviewed file inventories to the exact opt-ins and peeled metadata commit."""
     expected = directories(release["manifest"])
@@ -179,6 +195,7 @@ def check_docs(release: Release) -> None:
         _check_files(name, files)
         for file in files:
             budget.add(file["path"], file["size"])
+    _check_overlaps(expected, plugins)
 
 
 def _local_files(root: Path, directory: Path, budget: _Budget) -> Iterator[DocsFile]:
