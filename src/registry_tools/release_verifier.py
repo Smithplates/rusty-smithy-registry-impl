@@ -617,6 +617,7 @@ class _ReleaseFiles:
             for path, entry in self._walk(entries):
                 budget.add(path, entry["size"])
                 files[path] = entry
+            documentation.check_source_paths(name, files)
             if approved is not None:
                 records = approved["plugins"][name]["files"]
                 expected = {f["path"]: f["size"] for f in records}

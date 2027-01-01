@@ -3,7 +3,7 @@
 import os
 import re
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +27,14 @@ _IMAGES = {
 }
 
 
+def _check_components(path: str) -> None:
+    for part in path.split("/"):
+        if not _COMPONENT.fullmatch(part) or part.endswith("."):
+            raise ValueError("expected a portable relative documentation path with ASCII names")
+        if DEVICE.fullmatch(part.partition(".")[0]):
+            raise ValueError(f"reserved Windows device name: {part}")
+
+
 def validate_path(value: str, *, directory: bool = False) -> str:
     """Return a portable path for lookup. Keep the publisher's spelling in the manifest."""
     if not isinstance(value, str):
@@ -34,11 +42,7 @@ def validate_path(value: str, *, directory: bool = False) -> str:
     path = value.removesuffix("/") if directory else value
     if not 1 <= len(path) <= 240 or path.count("/") >= MAX_PARTS:
         raise ValueError("expected a relative documentation path of 1–240 characters, ≤12 parts")
-    for part in path.split("/"):
-        if not _COMPONENT.fullmatch(part) or part.endswith("."):
-            raise ValueError("expected a portable relative documentation path with ASCII names")
-        if DEVICE.fullmatch(part.partition(".")[0]):
-            raise ValueError(f"reserved Windows device name: {part}")
+    _check_components(path)
     if not directory and not path.endswith((".md", *_IMAGES)):
         raise ValueError(f"{path}: expected .md, .png, .jpg, .jpeg, .gif or .webp")
     return path
@@ -72,9 +76,12 @@ def _record_path(seen: dict[str, str], path: str, *, directory: bool) -> None:
     prefix = ""
     for part in path.split("/"):
         prefix += part
-        spelling = prefix + "/" if directory or prefix != path else prefix
-        if seen.setdefault(prefix.lower(), spelling) != spelling:
+        key = prefix.lower()
+        is_dir = directory or prefix != path
+        spelling = prefix + "/" if is_dir else prefix
+        if key in seen and (not is_dir or seen[key] != spelling):
             raise ValueError(f"documentation path collision: {prefix}")
+        seen[key] = spelling
         prefix += "/"
 
 
@@ -125,9 +132,40 @@ class Budget:
             raise ValueError("documentation exceeds 128 files or 8 MiB per release")
 
 
-def _check_files(name: str, files: list[DocsFile]) -> None:
-    paths: dict[str, str] = {}
+def _page_path(path: str) -> str:
+    if path == "index.md" or path.endswith("/index.md"):
+        return path.removesuffix("index.md")
+    return path.removesuffix(".md") + "/"
+
+
+def _check_paths(name: str, paths: Collection[str]) -> None:
+    inputs: dict[str, str] = {}
     routes: set[str] = set()
+    for path in paths:
+        _record_path(inputs, path, directory=False)
+        if path.endswith(".md"):
+            route = _page_path(path).lower()
+            if route in routes:
+                raise ValueError(f"{name}: duplicate documentation route for {path}")
+            routes.add(route)
+    if "index.md" not in paths:
+        raise ValueError(f"{name}: docsDir must contain index.md")
+
+
+def check_source_paths(name: str, paths: Collection[str]) -> None:
+    """Check a guide's validated source paths and the files the website writes for them."""
+    _check_paths(name, paths)
+    outputs: dict[str, str] = {}
+    for path in paths:
+        output = _page_path(path) + "index.html" if path.endswith(".md") else path
+        try:
+            _check_components(output)
+            _record_path(outputs, output, directory=False)
+        except ValueError as error:
+            raise ValueError(f"{name}: {path}: invalid output path {output}: {error}") from error
+
+
+def _check_files(name: str, files: list[DocsFile]) -> None:
     previous = ""
     for file in files:
         if not isinstance(file, dict) or file.keys() != {"path", "size", "sha256"}:
@@ -138,15 +176,7 @@ def _check_files(name: str, files: list[DocsFile]) -> None:
         if path <= previous:
             raise ValueError(f"{name}: docs files must be in strictly increasing ASCII path order")
         previous = path
-        _record_path(paths, path, directory=False)
-        if path.endswith(".md"):
-            route = path.removesuffix(".md")
-            route = "" if route == "index" else route.removesuffix("/index")
-            if route.lower() in routes:
-                raise ValueError(f"{name}: duplicate documentation route for {path}")
-            routes.add(route.lower())
-    if "" not in routes:
-        raise ValueError(f"{name}: docsDir must contain index.md")
+    _check_paths(name, [file["path"] for file in files])
 
 
 def _check_overlaps(roots: dict[str, str], plugins: dict[str, PluginDocs]) -> None:
@@ -237,6 +267,6 @@ def preflight(manifest: Manifest, root: Path) -> dict[str, PluginDocs]:
             if os.path.lexists(directory / ".git"):
                 raise ValueError(f"{name}: docsDir crosses a nested repository: {path}")
         files = sorted(_local_files(directory, directory, budget), key=lambda file: file["path"])
-        _check_files(name, files)
+        check_source_paths(name, [file["path"] for file in files])
         result[name] = {"files": files}
     return result
