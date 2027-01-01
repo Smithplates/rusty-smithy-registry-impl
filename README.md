@@ -6,6 +6,21 @@ The registry owns its schemas, reviewed package records, generated `plugin_db/`
 files and manual registration process. A merge to its `main` branch publishes
 one snapshot. This repository supplies the protected tag actions.
 
+## Review plugin guides
+
+The verifier reads each `docsDir` from the release's Git commit, including
+when the manifest is a release asset. It records file paths, sizes and
+SHA-256 hashes in the package review. Each verification reads at most
+1,537 distinct Git trees and 16 MiB of tree responses. Publisher code is
+never run.
+
+After approval, `registry_tools.site_workflow collect` recovers the original
+approval on registry `main` and verifies the source files again. The separate
+`open` job checks the artifact and the website catalog before proposing one
+new directory per plugin version. The site writer needs separate approval.
+See the [registry runbook](https://github.com/Smithplates/rusty-smithy-plugin-registry/blob/main/docs/site-guides.md)
+for permissions, review and recovery.
+
 ## Publish a plugin and request registration
 
 Use a single workflow triggered by a new protected version tag. A GitHub

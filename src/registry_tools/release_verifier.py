@@ -6,13 +6,14 @@ import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from hashlib import sha1, sha256
 from http.client import HTTPException, HTTPSConnection, IncompleteRead
 from typing import NotRequired, Protocol, TypedDict, cast, overload
 from urllib.parse import quote, urlsplit
 
-from . import contracts
-from .models import Manifest, Package, Packages, Proof, Release, Request, Tagged, Upload
+from . import contracts, documentation
+from .models import Docs, Manifest, Package, Packages, Proof, Release, Request, Tagged, Upload
 
 API = "https://api.github.com"
 CDNS = {
@@ -24,11 +25,16 @@ MANIFEST = "rusty-smithy.json"
 MAX_UPLOADS = 1000
 MAX_METADATA = 256 * 1024
 MAX_JSON = 8 * 1024**2
+# One repository root. Each required index.md pays for its docsDir ancestors;
+# every other file adds at most MAX_PARTS - 1 directories under that root.
+MAX_TREES = 1 + documentation.MAX_FILES * documentation.MAX_PARTS
+MAX_TREE_BYTES = 16 * 1024**2
 MAX_ASSET = 256 * 1024**2
 MAX_TOTAL = 512 * 1024**2
 CHUNK = 64 * 1024
 TIMEOUT = 15
 OCTETS = "application/octet-stream"
+JSON = "application/vnd.github+json"
 
 
 class _Reader(Protocol):
@@ -146,6 +152,14 @@ def measure(
     return {"size": size, "sha256": digest.hexdigest()}, bytes(data)
 
 
+def _json(raw: bytes) -> object:
+    return json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=contracts.unique_object,
+        parse_constant=contracts.invalid_number,
+    )
+
+
 class _GitHub:
     def __init__(self, repository: str, token: str | None, transport: Transport) -> None:
         self.root = f"{API}/repos/{repository}"
@@ -207,13 +221,8 @@ class _GitHub:
         raise ValueError(f"{path or 'repository'}: {failure} after three attempts")
 
     def json_with_headers(self, path: str) -> tuple[object, _Fields]:
-        _, raw, headers = self.get(path, accept="application/vnd.github+json", limit=MAX_JSON)
-        data: object = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=contracts.unique_object,
-            parse_constant=contracts.invalid_number,
-        )
-        return data, headers
+        _, raw, headers = self.get(path, accept=JSON, limit=MAX_JSON)
+        return _json(raw), headers
 
     def json(self, path: str) -> object:
         data, _ = self.json_with_headers(path)
@@ -266,6 +275,10 @@ class _Tree(_GitObject):
     tree: list[_TreeEntry]
 
 
+def _regular_blob(entry: _TreeEntry) -> bool:
+    return entry["type"] == "blob" and entry["mode"] in ("100644", "100755")
+
+
 def _resolve_tag(client: _GitHub, tag: str) -> tuple[str, str]:
     ref = cast(_Ref, client.json("/git/ref/tags/" + quote(tag, safe="")))
     if ref["ref"] != "refs/tags/" + tag:
@@ -283,34 +296,6 @@ def _resolve_tag(client: _GitHub, tag: str) -> tuple[str, str]:
             raise ValueError("unexpected annotated tag SHA")
         obj = annotated["object"]
     raise ValueError("tag did not resolve to a commit")
-
-
-def _tagged_manifest(client: _GitHub, commit: str) -> tuple[Tagged, bytes]:
-    # The contents API can follow symlinks. Require a regular root blob instead.
-    revision = cast(_Commit, client.json("/git/commits/" + commit))
-    if revision["sha"] != commit:
-        raise ValueError("unexpected commit SHA")
-    tree_id = _sha(revision["tree"]["sha"])
-    tree = cast(_Tree, client.json("/git/trees/" + tree_id))
-    if tree["sha"] != tree_id or tree["truncated"] is not False:
-        raise ValueError("incomplete or unexpected root tree")
-    matches = [entry for entry in tree["tree"] if entry["path"] == MANIFEST]
-    if len(matches) != 1 or matches[0]["mode"] not in ("100644", "100755"):
-        raise ValueError(f"expected one regular {MANIFEST} at the tagged root")
-    blob = matches[0]
-    if blob["type"] != "blob":
-        raise ValueError("expected metadata blob")
-    proof, raw, _ = client.get(
-        "/git/blobs/" + _sha(blob["sha"]),
-        accept="application/vnd.github.raw+json",
-        limit=MAX_METADATA,
-        expected=_positive(blob["size"]),
-    )
-    git_blob = sha1(f"blob {len(raw)}\0".encode("ascii"), usedforsecurity=False)
-    git_blob.update(raw)
-    if git_blob.hexdigest() != blob["sha"]:
-        raise ValueError(f"{MANIFEST}: Git blob ID mismatch")
-    return {"commit": commit, **proof}, raw
 
 
 @dataclass(frozen=True)
@@ -400,13 +385,17 @@ def _inventory(client: _GitHub, release_id: int, embedded: list[_AssetRow]) -> d
 
 
 @dataclass(frozen=True)
-class _Snapshot:
+class _Identity:
     repository: str
     repository_id: int
     release_id: int
     published: str
-    tip: str
     commit: str
+
+
+@dataclass(frozen=True)
+class _Snapshot(_Identity):
+    tip: str
     assets: dict[str, _Asset]
 
 
@@ -465,12 +454,19 @@ class PublishedRelease(Publisher):
 
 
 def _snapshot(
-    client: _GitHub, repository: str, tag: str, publisher: PublishedRelease | None
+    client: _GitHub,
+    repository: str,
+    tag: str,
+    publisher: PublishedRelease | None,
+    expected: _Identity | None = None,
 ) -> _Snapshot:
     repo = cast(_Repository, client.json(""))
     canonical = repo["full_name"]
+    repository_id = _positive(repo["id"])
     if not canonical.isascii() or canonical.lower() != repository or repo["private"] is not False:
         raise ValueError("expected the requested public GitHub repository")
+    if expected and (canonical != expected.repository or repository_id != expected.repository_id):
+        raise ValueError("GitHub repository identity changed")
     client.root = f"{API}/repos/{canonical}"
     release = cast(_GitHubRelease, client.json("/releases/tags/" + quote(tag, safe="")))
     release_id = _positive(release["id"])
@@ -482,12 +478,165 @@ def _snapshot(
     ):
         raise ValueError("expected the exact published GitHub release")
     tip, commit = _resolve_tag(client, tag)
+    if expected and (
+        release_id != expected.release_id
+        or release["published_at"] != expected.published
+        or commit != expected.commit
+    ):
+        raise ValueError("GitHub release or tag commit changed")
     if publisher is not None:
         publisher.check(repo, release, commit)
     assets = _inventory(client, release_id, release["assets"])
     return _Snapshot(
-        canonical, _positive(repo["id"]), release_id, release["published_at"], tip, commit, assets
+        canonical, repository_id, release_id, release["published_at"], commit, tip, assets
     )
+
+
+class _ReleaseFiles:
+    """Read one peeled commit. Share immutable objects only within this verification."""
+
+    def __init__(self, client: _GitHub, source: _Snapshot) -> None:
+        self.client = client
+        self.source = source
+        self.trees: dict[str, dict[str, _TreeEntry]] = {}
+        self.tree_bytes_left = MAX_TREE_BYTES
+        self.blobs: dict[str, tuple[Proof, bytes]] = {}
+
+    @cached_property
+    def root(self) -> dict[str, _TreeEntry]:
+        commit = self.source.commit
+        revision = cast(_Commit, self.client.json("/git/commits/" + commit))
+        if revision["sha"] != commit:
+            raise ValueError("unexpected commit SHA")
+        return self._tree(revision["tree"]["sha"])
+
+    def _tree(self, oid: str) -> dict[str, _TreeEntry]:
+        # Never request a recursive tree. Only descend along docsDir and below it.
+        _sha(oid)
+        if oid in self.trees:
+            return self.trees[oid]
+        if len(self.trees) >= MAX_TREES or not self.tree_bytes_left:
+            raise ValueError("release exceeds Git tree read limits")
+        _, raw, _ = self.client.get(
+            "/git/trees/" + oid, accept=JSON, limit=min(MAX_JSON, self.tree_bytes_left)
+        )
+        self.tree_bytes_left -= len(raw)
+        tree = cast(_Tree, _json(raw))
+        if (
+            tree["sha"] != oid
+            or tree["truncated"] is not False
+            or not isinstance(tree["tree"], list)
+        ):
+            raise ValueError("incomplete or unexpected Git tree")
+        entries: dict[str, _TreeEntry] = {}
+        for entry in tree["tree"]:
+            name = entry["path"]
+            if not isinstance(name, str) or not name or "/" in name or name in entries:
+                raise ValueError("invalid or duplicate Git tree entry")
+            entries[name] = entry
+        self.trees[oid] = entries
+        return entries
+
+    def _blob(self, entry: _TreeEntry, limit: int) -> tuple[Proof, bytes]:
+        oid = _sha(entry["sha"])
+        size = _positive(entry["size"])
+        if oid not in self.blobs:
+            proof, raw, _ = self.client.get(
+                "/git/blobs/" + oid,
+                accept="application/vnd.github.raw+json",
+                limit=limit,
+                expected=size,
+            )
+            git_blob = sha1(f"blob {len(raw)}\0".encode("ascii"), usedforsecurity=False)
+            git_blob.update(raw)
+            if git_blob.hexdigest() != oid:
+                raise ValueError(f"{entry['path']}: Git blob ID mismatch")
+            self.blobs[oid] = proof, raw
+        proof, raw = self.blobs[oid]
+        if len(raw) != size or size > limit:
+            raise ValueError(f"{entry['path']}: inconsistent Git blob size")
+        return proof, raw
+
+    def manifest(self) -> tuple[Tagged | Upload, Manifest]:
+        override = self.source.assets.get(MANIFEST)
+        metadata: Tagged | Upload
+        if override is None:
+            entry = self.root.get(MANIFEST)
+            if entry is None or not _regular_blob(entry):
+                raise ValueError(f"expected one regular {MANIFEST} at the tagged root")
+            proof, raw = self._blob(entry, MAX_METADATA)
+            metadata = {"commit": self.source.commit, **proof}
+        else:
+            if override.name != MANIFEST:
+                raise ValueError("incorrect metadata filename case")
+            metadata, raw = override.download(self.client, MAX_METADATA, keep=True)
+        return metadata, contracts.parse("release", raw)
+
+    def _directory(self, path: str) -> dict[str, _TreeEntry]:
+        # The contents API can follow symlinks. Require each component to be a tree.
+        entries = self.root
+        for part in path.split("/"):
+            entry = entries.get(part)
+            if (
+                entry is None
+                or entry["type"] != "tree"
+                or entry["mode"] != "040000"
+                or any(name != part and name.casefold() == part.lower() for name in entries)
+            ):
+                raise ValueError(f"missing or unsafe docsDir: {path}")
+            entries = self._tree(entry["sha"])
+        return entries
+
+    def _walk(
+        self, entries: dict[str, _TreeEntry], prefix: str = ""
+    ) -> Iterator[tuple[str, _TreeEntry]]:
+        # Each branch must yield a file, even when many paths reuse a cached tree.
+        if not entries:
+            raise ValueError("empty documentation tree")
+        for name, entry in entries.items():
+            path = prefix + name
+            if entry["type"] == "tree" and entry["mode"] == "040000":
+                documentation.validate_path(path, directory=True)
+                yield from self._walk(self._tree(entry["sha"]), path + "/")
+            elif _regular_blob(entry):
+                yield documentation.validate_path(path), entry
+            else:
+                raise ValueError(f"{path!r}: expected a regular documentation file or directory")
+
+    def docs(
+        self, manifest: Manifest, approved: Docs | None = None
+    ) -> tuple[Docs, dict[str, dict[str, bytes]]]:
+        # Check every path and declared size before fetching any guide blobs.
+        budget = documentation.Budget()
+        inventory: dict[str, dict[str, _TreeEntry]] = {}
+        for name, root in documentation.directories(manifest).items():
+            entries = self._directory(root)
+            if "index.md" not in entries or not _regular_blob(entries["index.md"]):
+                raise ValueError(f"{name}: docsDir must contain index.md")
+            files: dict[str, _TreeEntry] = {}
+            for path, entry in self._walk(entries):
+                budget.add(path, entry["size"])
+                files[path] = entry
+            if approved is not None:
+                records = approved["plugins"][name]["files"]
+                expected = {f["path"]: f["size"] for f in records}
+                if expected != {path: entry["size"] for path, entry in files.items()}:
+                    raise ValueError(f"{name}: documentation inventory changed")
+            inventory[name] = files
+
+        docs: Docs = {"sourceCommit": self.source.commit, "plugins": {}}
+        contents: dict[str, dict[str, bytes]] = {}
+        for name, files in inventory.items():
+            docs["plugins"][name] = {"files": []}
+            contents[name] = {}
+            for path, entry in sorted(files.items()):
+                proof, raw = self._blob(entry, entry["size"])
+                documentation.validate_file(path, raw)
+                docs["plugins"][name]["files"].append({"path": path, **proof})
+                contents[name][path] = raw
+        if approved is not None and docs != approved:
+            raise ValueError("documentation differs from approved evidence")
+        return docs, contents
 
 
 def check_push(
@@ -633,15 +782,8 @@ def _verify(
         if (key == repository) != (package["repositoryId"] == source.repository_id):
             raise ValueError("repository identity conflicts with the catalog")
 
-    override = source.assets.get(MANIFEST)
-    metadata: Tagged | Upload
-    if override is None:
-        metadata, raw = _tagged_manifest(client, source.commit)
-    else:
-        if override.name != MANIFEST:
-            raise ValueError("incorrect metadata filename case")
-        metadata, raw = override.download(client, MAX_METADATA, keep=True)
-    manifest = contracts.parse("release", raw)
+    files = _ReleaseFiles(client, source)
+    metadata, manifest = files.manifest()
     expected = contracts.advertised_assets(manifest, repository)
     check_dependencies(manifest, packages, former_names)
 
@@ -657,8 +799,6 @@ def _verify(
         remaining -= record["size"]
         records.append(record)
 
-    if _snapshot(client, repository, tag, publisher) != source:
-        raise ValueError("repository, tag or release changed during verification")
     release: Release = {
         "tag": tag,
         "releaseId": source.release_id,
@@ -668,6 +808,11 @@ def _verify(
         "manifest": manifest,
         "assets": records,
     }
+    docs, _ = files.docs(manifest)
+    if docs["plugins"]:
+        release["docs"] = docs
+    if _snapshot(client, repository, tag, publisher, source) != source:
+        raise ValueError("repository, tag or release changed during verification")
     candidate: Package = {
         "schemaVersion": 1,
         "repository": source.repository,
@@ -704,5 +849,65 @@ def verify_release(
             former_names,
             publisher,
         )
+    except (KeyError, TypeError, AttributeError, RecursionError) as error:
+        raise ValueError("invalid or incomplete GitHub response or document") from error
+
+
+def fetch_docs(
+    repository: str,
+    repository_id: int,
+    release: Release,
+    *,
+    token: str | None = None,
+    transport: Transport = https_get,
+) -> dict[str, dict[str, bytes]]:
+    """Recheck a reviewed release under its current canonical repository name.
+
+    Return original bytes by plugin ID and docs-relative path, or {} without opt-ins.
+    The caller selects eligible releases from approved registry history.
+    """
+    try:
+        package: Package = {
+            "schemaVersion": 1,
+            "repository": repository,
+            "repositoryId": repository_id,
+            "releases": [release],
+        }
+        contracts.validate("package", package)
+        if "docs" not in release:
+            return {}
+        approved = release["docs"]
+        identity = _Identity(
+            repository,
+            repository_id,
+            release["releaseId"],
+            release["publishedAt"],
+            approved["sourceCommit"],
+        )
+        client = _GitHub(repository, token, transport)
+        key, tag = repository.lower(), release["tag"]
+        source = _snapshot(client, key, tag, None, identity)
+        if (MANIFEST in source.assets) != ("assetId" in release["metadata"]):
+            raise ValueError("release manifest provenance changed")
+        # Bind release uploads by identity without downloading executable or model payloads.
+        for upload in contracts.uploads(release):
+            asset = source.assets.get(upload["asset"].lower())
+            if (
+                asset is None
+                or asset.name != upload["asset"]
+                or asset.id != upload["assetId"]
+                or asset.size != upload["size"]
+                or asset.state != "uploaded"
+                or (asset.digest is not None and asset.digest != "sha256:" + upload["sha256"])
+            ):
+                raise ValueError(f"{upload['asset']}: release upload changed")
+        files = _ReleaseFiles(client, source)
+        metadata, manifest = files.manifest()
+        if metadata != release["metadata"] or manifest != release["manifest"]:
+            raise ValueError("release manifest changed")
+        _, contents = files.docs(manifest, approved)
+        if _snapshot(client, key, tag, None, source) != source:
+            raise ValueError("repository, tag or release changed during verification")
+        return contents
     except (KeyError, TypeError, AttributeError, RecursionError) as error:
         raise ValueError("invalid or incomplete GitHub response or document") from error

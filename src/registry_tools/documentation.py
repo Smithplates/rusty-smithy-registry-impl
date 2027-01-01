@@ -12,6 +12,7 @@ from .coordinates import DEVICE
 from .models import DocsFile, Manifest, PluginDocs, Release
 
 MAX_FILES = 128
+MAX_PARTS = 12
 MAX_TOTAL = 8 * 1024**2
 MAX_MARKDOWN = 512 * 1024
 MAX_IMAGE = 2 * 1024**2
@@ -31,7 +32,7 @@ def validate_path(value: str, *, directory: bool = False) -> str:
     if not isinstance(value, str):
         raise ValueError("expected a documentation path string")
     path = value.removesuffix("/") if directory else value
-    if not 1 <= len(path) <= 240 or path.count("/") >= 12:
+    if not 1 <= len(path) <= 240 or path.count("/") >= MAX_PARTS:
         raise ValueError("expected a relative documentation path of 1–240 characters, ≤12 parts")
     for part in path.split("/"):
         if not _COMPONENT.fullmatch(part) or part.endswith("."):
@@ -112,7 +113,7 @@ def directories(manifest: Manifest) -> dict[str, str]:
 
 
 @dataclass
-class _Budget:
+class Budget:
     files: int = 0
     size: int = 0
 
@@ -181,7 +182,7 @@ def check_docs(release: Release) -> None:
     metadata = release["metadata"]
     if "assetId" not in metadata and metadata["commit"] != commit:
         raise ValueError("docs sourceCommit must match the tagged manifest commit")
-    budget = _Budget()
+    budget = Budget()
     for name, plugin in plugins.items():
         if (
             not isinstance(plugin, dict)
@@ -198,7 +199,7 @@ def check_docs(release: Release) -> None:
     _check_overlaps(expected, plugins)
 
 
-def _local_files(root: Path, directory: Path, budget: _Budget) -> Iterator[DocsFile]:
+def _local_files(root: Path, directory: Path, budget: Budget) -> Iterator[DocsFile]:
     with os.scandir(directory) as entries:
         for entry in entries:
             file = Path(entry.path)
@@ -225,7 +226,7 @@ def preflight(manifest: Manifest, root: Path) -> dict[str, PluginDocs]:
     declared = directories(manifest)
     if declared and root.is_symlink():
         raise ValueError("expected a publisher source root without symlinks")
-    budget = _Budget()
+    budget = Budget()
     result: dict[str, PluginDocs] = {}
     for name, path in declared.items():
         directory = root
